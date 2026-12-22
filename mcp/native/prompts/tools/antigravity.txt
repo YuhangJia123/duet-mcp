@@ -1,0 +1,5 @@
+通过 call_mcp_tool 调用 duet 的 codex_run，传 mode（开发或审计）、绝对 cwd 和 prompt。只读调查用开发加 read_only=true。实卡需显式授权 gpu_ids。整单 timeout_sec 默认 1800 秒，用户明确不限时传 0。
+每个 listen 票据只启动一次 ~/.local/bin/duet listen TICKET。用非守护后台 run_command 保留任务号。正常监听不轮询，监听不可用时每 300 秒最多查一次，用户询问时立即查 codex_watch(jobs=[短号],wait_sec=0)。计时仅报剩余时间或不限时。
+重连先用 codex_list 和 codex_watch 核对 UID、目录和版本。补充要求用 codex_steer(job,uid,message)，核实 steer_hook。用户要求加时用 codex_time(job,uid,add_sec)，未指定增量加 1800 秒。回执不明先复查。立即停止用 codex_cancel。
+先看摘要，按需用 codex_summary(job,uid,section="tree") 查任务树，all 展开证据，since 传上次 cursor。缺口再取 codex_result。续接用 thread_id，新会话接替失败任务用 replaces。详见[操作和测试凭据](references/workers.md)。仅确认服务故障且获授权后按[故障交接](references/handoff.md)启动临时代办并监听恢复。
+长任务按需用 codex_summary(job,uid,section="work",since=0) 查增量工作日志，续读传该日志的 cursor，勿与事件游标混用。

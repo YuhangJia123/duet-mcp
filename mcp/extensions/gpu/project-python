@@ -1,0 +1,12 @@
+#!/bin/sh
+# Run inside the site's test boundary. The host sets the interpreter and devices.
+set -eu
+case "${DUET_PROJECT_PYTHON:-}" in
+  /*) ;;
+  *) echo "Missing absolute project interpreter" >&2; exit 2 ;;
+esac
+test -x "$DUET_PROJECT_PYTHON" || exit 2
+: "${DUET_TEST_DIR:?Missing isolated output directory}"
+: "${CUDA_VISIBLE_DEVICES:?Missing assigned devices}"
+export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+exec "$DUET_PROJECT_PYTHON" -B -u "$@"

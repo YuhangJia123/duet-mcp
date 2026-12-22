@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""Public command surface for the Antigravity adapter."""
+import json,os,sys,platform,subprocess
+from pathlib import Path
+here=Path(__file__).resolve().parent
+cmd,*args=sys.argv[1:] or ['help']
+commands={'handoff':'duet_handoff','workspace':'workspace','scratch':'scratch','tasks':'tasks','listen':'tasks',
+          'research':'research','cc-switch':'cc_switch'}
+if cmd=='doctor':
+    import gpu
+    info=json.loads((here/'modules.json').read_text())
+    cfg=json.loads((here/'host.json').read_text())
+    print('Python',platform.python_version(),sys.executable)
+    print('Built with',info['go'],info['machine'])
+    print('Modules',', '.join(info['modules']) or 'core only')
+    print('NVIDIA runner', 'configured' if gpu.IDS else 'unavailable')
+    print('Conda',cfg.get('conda') or 'not configured')
+    sys.exit(subprocess.call([cfg['cli'],'--version'],timeout=10))
+if cmd not in commands:
+    print('duet doctor | '+' | '.join(k for k,v in commands.items() if (here/(v+'.py')).is_file()))
+    sys.exit(0 if cmd in ('help','--help') else 2)
+target=here/(commands[cmd]+'.py')
+if not target.is_file():sys.exit('Optional module not installed: '+cmd)
+if cmd=='listen':args.insert(0,'listen')
+os.execv(sys.executable,[sys.executable,'-B',str(target),*args])

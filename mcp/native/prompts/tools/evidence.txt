@@ -1,0 +1,1 @@
+有凭据用 ~/.local/bin/duet evidence check 凭据路径 --root 授权目录。需要记录测试时按 ~/.local/bin/duet evidence run --help 操作，附凭据路径。并行写入按需用 ~/.local/bin/duet workspace prepare N，merge 汇总，逐项 --include 新文件，验证 merged，check 校验基线，人工审阅补丁后按授权应用。测试输出只写授权目录。

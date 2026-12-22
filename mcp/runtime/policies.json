@@ -1,0 +1,5 @@
+{
+  "direct": {"limit":4,"prefix":"S","keep":100,"worker":"sol","scope":"shared"},
+  "review": {"prefix":"R","keep":100,"worker":"astra","scope":"instance"},
+  "audit": {"limit":3,"prefix":"A","keep":100,"worker":"sol","scope":"instance"}
+}

@@ -1,0 +1,59 @@
+#!/bin/sh
+set -eu
+umask 077
+cd "$(dirname "$0")"
+case "$(uname -sm)" in
+"Darwin arm64") arch=arm64;;
+"Darwin x86_64") arch=amd64;;
+*) echo "Mac upgrade only"; exit 1;;
+esac
+D="$HOME/.local/share/duet"
+G="$HOME/.gemini/config"
+C="$G/mcp_config.json"
+S="$G/skills/duet"
+bin="$PWD/build/go/duet-darwin-$arch"
+test -x "$bin"
+test -f "$D/host.json"
+test -f "$D/policies.json"
+test "$(readlink "$HOME/.local/bin/duet")" = "$D/duet"
+"$bin" doctor
+B=$(mktemp -d "$HOME/.local/share/duet-backups/go.XXXXXXXX")
+echo "backup=$B"
+cp -p "$C" "$B/mcp_config.json"
+cp -p "$D/duet" "$D/modules.json" "$B/"
+cp -R "$S" "$B/skill"
+N="$HOME/.codex/skills/duet"
+cp -R "$N" "$B/codex"
+jq -e --arg bin "$D/duet" '
+[.mcpServers["sol-worker","astra-worker","duet"] | select(.!=null)] |
+(length>0 and all(.command==$bin))' "$C" >/dev/null
+jq --arg bin "$D/duet" '
+(.mcpServers.duet // .mcpServers["astra-worker"]) as $prev |
+del(.mcpServers["sol-worker","astra-worker"]) |
+.mcpServers.duet = ($prev + {command:$bin,args:["serve","antigravity"]})' "$B/mcp_config.json" > "$B/config.new"
+"$bin" skill codex > "$B/native.new"
+"$bin" skill antigravity > "$B/skill.new"
+replace_file(){
+ stage=$(mktemp "$2.XXXXXXXX")
+ cp "$1" "$stage"
+ chmod "$3" "$stage"
+ mv -f "$stage" "$2"
+}
+rollback(){
+ replace_file "$B/mcp_config.json" "$C" 600
+ replace_file "$B/duet" "$D/duet" 700
+ replace_file "$B/codex/SKILL.md" "$N/SKILL.md" 600
+ cp -R "$B/skill/." "$S/"
+}
+cmp "$B/mcp_config.json" "$C"
+trap 'rollback' EXIT
+replace_file "$bin" "$D/duet" 700
+replace_file "$B/native.new" "$N/SKILL.md" 600
+replace_file "$B/skill.new" "$S/SKILL.md" 600
+for f in workers handoff; do replace_file "skill/go/$f.md" "$S/references/$f.md" 600; done
+
+cmp "$B/mcp_config.json" "$C"
+replace_file "$B/config.new" "$C" 600
+"$HOME/.local/bin/duet" doctor
+node tests/mac-go-smoke.mjs
+trap - EXIT
