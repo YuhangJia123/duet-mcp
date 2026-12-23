@@ -12,7 +12,7 @@ command -v codex
 codex login status
 ```
 
-需要 Go 1.27.4 或符合 [go.mod](../mcp/native/go.mod) 要求的更新工具链，以及已登录的 Codex CLI。如果找不到命令或尚未登录，先完成相应安装或登录。首次编译可能需要联网下载依赖。
+需要 Go 1.25.0 或符合 [go.mod](../mcp/native/go.mod) 要求的更新工具链，以及已登录的 Codex CLI。如果找不到命令或尚未登录，先完成相应安装或登录。首次编译可能需要联网下载依赖。
 
 ## 2. 安装本地程序和分工说明
 

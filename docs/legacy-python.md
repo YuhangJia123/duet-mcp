@@ -47,7 +47,7 @@ python3 -B install.py
 
 - Codex Skill 生成和安装脚本可用 Python 3.9。生成的 Skill 运行时无需 Python、Go 或 Worker 服务。反重力通过 MCP 和公开命令 `~/.local/bin/duet` 使用工具。
 - Worker 管理程序支持 Python 3.9 或更新版本。Python 3.9 随包带有兼容的纯 Python TOML 解析器，不依赖联网或科研环境。生成的入口绑定构建用解释器。切换解释器时用目标 Python 重构建并增量升级。升级保留 host.json 和 state。独立可执行文件仍是后续可选方向，本版本不承诺无需 Python 的二进制部署。
-- 从源码构建 MCP 需要 Go。构建脚本按 mcp/native/go.mod 检查实际工具链，当前最低为 1.27.4。已编译程序运行时无需 Go。构建产物按本机平台生成，不要把 Mac 二进制直接复制到 Linux。
+- 从源码构建 MCP 需要 Go。构建脚本按 mcp/native/go.mod 检查实际工具链，当前最低为 1.25.0。已编译程序运行时无需 Go。构建产物按本机平台生成，不要把 Mac 二进制直接复制到 Linux。
 - 项目 Python 与管理程序独立。实卡启动器采用 POSIX sh，按项目使用指定 Python 可执行文件。项目库、CUDA 和驱动的兼容性需单独核实。详见[给 AI 的 GPU 接入说明](../skill/optional/gpu.md)。Mac 默认禁用实卡入口。
 - 配置解耦已落在代码中：host.json 记录本机 Codex CLI、Conda 和可选 GPU runner 路径；policies.json 管并发、角色和日志保留；state 单独保存任务状态与证据。构建记录使用的 Python、Go、操作系统和架构。Codex 登录凭据和 CC Switch 密钥不会复制；模型空值表示复用本机 Codex CLI 的默认账号与模型。科研项目环境与 Worker Python 分开。
 - 主机配置和任务数据保留在本机。备份位于 `~/.local/share/duet-backups`，可能含私有配置，请勿发布。首次安装回退命令为 `python3 -B install.py rollback 备份时间戳`。检测到安装后改动或 Worker 记录时会停止，先保留现场。

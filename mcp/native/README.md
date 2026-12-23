@@ -45,7 +45,7 @@ Codex 自带的 `codex mcp-server` 已在 2026 年弃用、0.153 移除。本项
 
 ## Requirements 要求
 
-- Go 1.27+ to build.
+- Go 1.25+ to build.
 - Codex CLI with `codex exec` installed and logged in (tested with 0.164).
   `codex exec` must work from a terminal.
 - If `codex` is not on the PATH of the process that launches MCP servers, set
