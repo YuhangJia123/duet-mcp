@@ -9,7 +9,7 @@
 [![Clients](https://img.shields.io/badge/Clients-Antigravity%20%7C%20Codex-111827?style=flat-square)](#-一句话安装直接发给-ai)
 [![License](https://img.shields.io/badge/License-MIT-22C55E?style=flat-square)](mcp/native/LICENSE)
 
-[一句话安装（发给 AI）](#-一句话安装直接发给-ai) · [怎么使用](#-怎么使用) · [换 CLI 与多 API 池](#-换-cli--多模型混编--cc-switch-并发池) · [四层架构](#-四层架构) · [进阶文档](#-进阶文档)
+[一句话安装（发给 AI）](#-一句话安装直接发给-ai) · [怎么使用](#-怎么使用) · [配置与多 API 池](#-配置-worker多-api-池与环境duetjson) · [四层架构](#-四层架构) · [进阶文档](#-进阶文档)
 
 </div>
 
@@ -83,46 +83,62 @@ Duet 内置 **`2×2` 正交分工**（`mode`: `build` 写代码 / `verify` 只�
 
 ---
 
-## ⚙️ 换 CLI / 多模型混编 / CC-Switch 并发池
+## ⚙️ 配置 Worker、多 API 池与环境（`duet.json`）
 
 全系统只有唯一配置文件 **`~/.local/share/duet/duet.json`**。换模型、调并发上限、切 CLI，或者通过 CC-Switch 接入多个 API 池，**都只需要改这一份 JSON，完全不需要改代码**。
 
-### 示例：Claude Code 写代码（50 并发）+ Codex 独立审计（50 并发）
+### 1. 常见用法：单 CLI 开箱配置
 
-给每个 API 渠道准备各自独立的 `home` 目录（不与个人桌面端 `~/.claude` / `~/.codex` 混用），写入 `~/.local/share/duet/duet.json`：
+只装了一种 CLI（例如 Codex 或 Claude Code）时，只需配置一个 Provider，所有 `build` / `verify` 任务默认共用它：
 
 ```json
 {
   "providers": {
-    "claudeworker": {
-      "backend": "claude",
-      "cli": "/opt/homebrew/bin/claude",
-      "home": "/Users/<your-user>/.local/share/duet/homes/claudeworker",
-      "model": "claude-opus-5-5",
-      "effort": "high",
-      "max_concurrency": 50
-    },
-    "codexworker": {
+    "primary": {
       "backend": "codex",
-      "cli": "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
-      "home": "/Users/<your-user>/.local/share/duet/homes/codexworker",
-      "model": "gpt-6.3-astra",
+      "cli": "/absolute/path/to/codex",
+      "home": "/Users/<your-user>/.local/share/duet/homes/primary",
+      "model": "<your-model>",
       "effort": "high",
-      "max_concurrency": 50
+      "max_concurrency": 16
     }
   },
-  "default_provider": "codexworker",
+  "default_provider": "primary",
+  "coordinator_keep": 200
+}
+```
+
+### 2. 可选进阶：多 API 池或按模式分流（`overrides`）
+
+如果你用 CC-Switch 挂了多个 API 渠道，或者同时装了多种 CLI（支持 `"codex"` / `"claude"`），可以在 `providers` 里并列声明多个渠道，再按需用 `overrides` 按 `mode`（`build` / `verify`）、`scope`（`coordinator` / `leaf`）或 `scope:mode` 灵活分流：
+
+```json
+{
+  "providers": {
+    "pool-a": {
+      "backend": "codex",
+      "cli": "/absolute/path/to/codex",
+      "home": "/Users/<your-user>/.local/share/duet/homes/pool-a",
+      "max_concurrency": 32
+    },
+    "pool-b": {
+      "backend": "claude",
+      "cli": "/absolute/path/to/claude",
+      "home": "/Users/<your-user>/.local/share/duet/homes/pool-b",
+      "max_concurrency": 16
+    }
+  },
+  "default_provider": "pool-a",
   "overrides": {
-    "build": "claudeworker",
-    "verify": "codexworker"
+    "build": "pool-a",
+    "verify": "pool-b"
   },
   "coordinator_keep": 200
 }
 ```
 
-- **`backend`**：内置支持 `"codex"` 和 `"claude"`，各按自己的独立 Home 隔离，互不干扰桌面端；
-- **`overrides`**：按 `scope:mode`（如 `coordinator:verify`）、`scope`（`coordinator` / `leaf`）或 `mode`（`build` / `verify`）灵活分流；
-- **`max_concurrency`**：直接填该 API 渠道的真实并发上限（`1..256`），A 渠道满额绝不阻塞 B 渠道；
+- **`home` 隔离**：建议每个渠道使用独立 Home 目录，绝不混用个人桌面端 `~/.codex` / `~/.claude`，保证自动回收零误伤；
+- **`max_concurrency`**：直接填各 API 渠道的真实并发上限（`1..256`），A 渠道满额绝不阻塞 B 渠道；
 - **CPU / GPU 与 Conda**：默认纯 CPU 零依赖运行；如需实卡测试或环境发现，在 `duet.json` 中按需补充 `gpu`（GPU 授权配置）和 `conda`（绝对路径）即可。详见 [配置与多 API 池指南](docs/worker-config.md)。
 
 ---

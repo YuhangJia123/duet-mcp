@@ -101,7 +101,6 @@ import json, os
 codex_cli = os.environ.get("CODEX_PATH", "")
 claude_cli = os.environ.get("CLAUDE_PATH", "")
 providers = {}
-overrides = {}
 
 if codex_cli:
     providers["codex-primary"] = {
@@ -116,10 +115,7 @@ if claude_cli:
         "max_concurrency": 16,
     }
 
-if codex_cli and claude_cli:
-    default_provider = "codex-primary"
-    overrides = {"build": "claude-primary", "verify": "codex-primary"}
-elif codex_cli:
+if codex_cli:
     default_provider = "codex-primary"
 else:
     default_provider = "claude-primary"
@@ -129,8 +125,6 @@ cfg = {
     "default_provider": default_provider,
     "coordinator_keep": 200,
 }
-if overrides:
-    cfg["overrides"] = overrides
 
 path = os.environ["DUET_JSON"]
 with open(path, "w", encoding="utf-8") as f:
