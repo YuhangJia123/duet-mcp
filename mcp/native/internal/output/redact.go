@@ -11,6 +11,7 @@ var redactions = []struct {
 	{regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}\b`), "[REDACTED API KEY]"},
 	{regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}`), "Bearer [REDACTED]"},
 	{regexp.MustCompile(`(?i)\bOPENAI_API_KEY\s*=\s*\S+`), "OPENAI_API_KEY=[REDACTED]"},
+	{regexp.MustCompile(`(?i)\bANTHROPIC_(?:AUTH_TOKEN|API_KEY)\s*=\s*\S+`), "ANTHROPIC_AUTH_TOKEN=[REDACTED]"},
 }
 
 // Redact scrubs obvious credential material before text reaches a model.

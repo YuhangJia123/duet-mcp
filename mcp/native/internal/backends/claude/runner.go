@@ -188,7 +188,16 @@ func (r *ExecRunner) Run(ctx context.Context, spec worker.RunSpec, hooks worker.
 
 	cmd := exec.Command(r.Bin, args...)
 	cmd.Dir = spec.Cwd
-	env := append(os.Environ(), "DUET_BACKEND=claude")
+	overrides := make(map[string]string, len(spec.Env)+4)
+	for k, v := range spec.Env {
+		overrides[k] = v
+	}
+	if r.Home != "" {
+		if _, set := overrides["CLAUDE_CONFIG_DIR"]; !set {
+			overrides["CLAUDE_CONFIG_DIR"] = r.Home
+		}
+	}
+	overrides["DUET_BACKEND"] = "claude"
 	if spec.Managed {
 		dir := filepath.Dir(spec.FinalPath)
 		scratch := filepath.Join(dir, "scratch")
@@ -199,12 +208,10 @@ func (r *ExecRunner) Run(ctx context.Context, spec worker.RunSpec, hooks worker.
 			eventsFile.Close()
 			return res, err
 		}
-		env = append(env, "DUET_JOB_DIR="+dir, "DUET_TEST_DIR="+scratch)
+		overrides["DUET_JOB_DIR"] = dir
+		overrides["DUET_TEST_DIR"] = scratch
 	}
-	if r.Home != "" {
-		env = append(env, "CLAUDE_CONFIG_DIR="+r.Home)
-	}
-	cmd.Env = env
+	cmd.Env = worker.MergeEnv(os.Environ(), spec.UnsetEnv, overrides)
 	cmd.Stdin = strings.NewReader(spec.Prompt)
 	cmd.Stdout = stdoutW
 	cmd.Stderr = stderrFile

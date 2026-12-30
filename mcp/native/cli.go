@@ -103,7 +103,19 @@ func duet(args []string) error {
 				firstErr = err
 			}
 			fmt.Printf("provider=%s backend=%s cli=%s home=%s model=%s effort=%s max_concurrency=%d\n",
-				name, p.Backend, bin, p.Home, p.Model, p.Effort, p.MaxConcurrency)
+				name, p.Backend, bin, p.Home, p.Model, p.Effort, p.effectiveCapacity())
+			for _, ch := range p.Channels {
+				model := ch.Model
+				if model == "" {
+					model = p.Model
+				}
+				state := "enabled"
+				if ch.Disabled {
+					state = "disabled"
+				}
+				fmt.Printf("  channel=%s weight=%d max_concurrency=%d model=%s endpoint=%s cooldown=%ds state=%s\n",
+					ch.Name, ch.Weight, ch.MaxConcurrency, model, channelDoctorEndpoint(ch), ch.CooldownSec, state)
+			}
 		}
 		return firstErr
 	case "retention":
@@ -112,10 +124,12 @@ func duet(args []string) error {
 			return err
 		}
 		return runRetentionCLI(ctx, home, dcfg, backends, args[1:])
-	case "workspace", "scratch", "research", "cc-switch":
+	case "cc-switch":
+		return runCCSwitchCLI(ctx, home, dcfg, args[1:], os.Stdout)
+	case "workspace", "scratch", "research":
 		return modules.Run(args, home)
 	}
-	return fmt.Errorf("usage: duet doctor | serve direct|review | listen TICKET | retention [route] [--apply] | workspace | research envs | scratch | handoff | cc-switch")
+	return fmt.Errorf("usage: duet doctor | serve direct|review | listen TICKET | retention [route] [--apply] | workspace | research envs | scratch | handoff | cc-switch [list|import]")
 }
 
 func runService(ctx context.Context, home, route string, dcfg DuetConfig, stdio bool) error {
@@ -150,6 +164,7 @@ func runService(ctx context.Context, home, route string, dcfg DuetConfig, stdio 
 	a.duetCfg = dcfg
 	a.backends = backends
 	a.backend = defaultBackend
+	a.channels = newChannelRouter(home)
 	unified := route == "antigravity" || route == "codex"
 	var runner worker.Runner = defaultBackend
 	if unified {

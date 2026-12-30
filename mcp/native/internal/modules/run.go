@@ -22,6 +22,10 @@ type duetSettings struct {
 	Conda     string   `json:"conda"`
 	Providers map[string]struct {
 		MaxConcurrency int `json:"max_concurrency"`
+		Channels       []struct {
+			MaxConcurrency int  `json:"max_concurrency"`
+			Disabled       bool `json:"disabled"`
+		} `json:"channels"`
 	} `json:"providers"`
 }
 
@@ -51,8 +55,24 @@ func Run(args []string, home string) error {
 	case "workspace":
 		limit := 0
 		for _, p := range cfg.Providers {
-			if p.MaxConcurrency > limit {
-				limit = p.MaxConcurrency
+			cap := p.MaxConcurrency
+			if len(p.Channels) > 0 {
+				cap = 0
+				for _, ch := range p.Channels {
+					if !ch.Disabled {
+						n := ch.MaxConcurrency
+						if n <= 0 {
+							n = p.MaxConcurrency
+						}
+						if n <= 0 {
+							n = 4
+						}
+						cap += n
+					}
+				}
+			}
+			if cap > limit {
+				limit = cap
 			}
 		}
 		if limit <= 0 {

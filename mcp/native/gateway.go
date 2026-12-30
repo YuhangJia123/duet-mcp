@@ -307,6 +307,7 @@ func (c *coordinator) Run(ctx context.Context, s worker.RunSpec, h worker.Hooks)
 	a.duetCfg = c.a.duetCfg
 	a.backends = c.a.backends
 	a.backend = c.a.backend
+	a.channels = c.a.channels
 	a.hierarchy = &hierarchy{parent: c.a, owner: owner, grant: grant, gpu: s.GPU, network: s.Network}
 	c.a.trees.Range(func(k, v any) bool {
 		if _, ok := c.a.mgr.Snapshot(v.(*App).owner.ID); !ok {

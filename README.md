@@ -137,8 +137,8 @@ Duet 内置 **`2×2` 正交分工**（`mode`: `build` 写代码 / `verify` 只�
 }
 ```
 
-- **`home` 隔离**：建议每个渠道使用独立 Home 目录，绝不混用个人桌面端 `~/.codex` / `~/.claude`，保证自动回收零误伤；
-- **`max_concurrency`**：直接填各 API 渠道的真实并发上限（`1..256`），A 渠道满额绝不阻塞 B 渠道；
+- **`home` 隔离**：建议每个 Worker 使用独立 Home 目录，绝不混用个人桌面端 `~/.codex` / `~/.claude`，保证自动回收零误伤；
+- **`channels` 权重顺延与限流切备**：同一个 Worker 下可挂载多条上游渠道（如官方 Pro 订阅 `weight: 100, max_concurrency: 2` + 第三方中转 API `weight: 50, max_concurrency: 50`），共用同一个 `home` 与会话，按权重优先领槽、并发溢出自动顺延、遇 429/额度耗尽自动冷却切备，并支持 `duet cc-switch list` / `duet cc-switch import <provider> --apply` 从 CC-Switch 只读导入；
 - **CPU / GPU 与 Conda**：默认纯 CPU 零依赖运行；如需实卡测试或环境发现，在 `duet.json` 中按需补充 `gpu`（GPU 授权配置）和 `conda`（绝对路径）即可。详见 [配置与多 API 池指南](docs/worker-config.md)。
 
 ---

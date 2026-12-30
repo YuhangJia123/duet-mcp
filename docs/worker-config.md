@@ -45,10 +45,61 @@ Duet 废除了旧版分散的 `host.json`、`policies.json`、`modules.json`，�
 - `providers.<name>`：
   - `backend`：CLI 后端类型（内置 `"codex"` 与 `"claude"`；未来新增其他 CLI 只需添加 `internal/backends/<name>` 并在 `settings.go` 登记）。
   - `cli`：CLI 可执行文件绝对路径（省略时从 `CODEX_BIN` / `CLAUDE_BIN` 或 `PATH` 查找）。
-  - `home`：该 API 渠道专属的独立 Home 目录（必须已存在且为绝对路径；**强烈建议独立于个人桌面端 `~/.codex` / `~/.claude`**，实现 100% 隔离与零误伤自动回收）。
-  - `model`：该渠道默认模型。
+  - `home`：该 Worker 专属的独立 Home 目录（必须已存在且为绝对路径；**强烈建议独立于个人桌面端 `~/.codex` / `~/.claude`**，实现 100% 隔离与零误伤自动回收）。
+  - `model`：该 Worker 默认模型。
   - `effort`：可选默认推理档位（`low` / `medium` / `high` / `xhigh` / `max`）。
-  - `max_concurrency`：该 API 渠道的真实并发上限（`1..256`，默认 `4`）。
+  - `max_concurrency`：单通道模式下的并发上限（`1..256`，默认 `4`）；若配置了 `channels`，有效总并发自动等于所有启用渠道的 `max_concurrency` 之和。
+  - `channels`（可选，**Worker 与上游渠道解耦**）：在同一个 Worker 身份（共用 `home`、会话与记忆）下挂接多条按权重排序的上游渠道，每条渠道独立设置：
+    - `name`：渠道标识（槽位锁目录位于 `state/slots/<provider>__<channel>/`）。
+    - `weight`：权重/优先级，**越大越优先**（默认 `100`，同权重按声明顺序）。
+    - `max_concurrency`：该渠道独立并发上限（例如官方 Pro 设 `2`，备用中转 API 设 `50`）。
+    - `env` / `unset_env` / `settings_file`：子进程级环境变量注入与清理（直连官方订阅时通过 `unset_env` 清掉 `ANTHROPIC_BASE_URL`/`ANTHROPIC_AUTH_TOKEN` 走 Keychain，备用渠道通过 `env` 或 `settings_file` 注入中转地址与密钥，互不污染 `home/settings.json`）。
+    - `model` / `effort`：可选的按渠道覆盖模型与推理档位。
+    - `cooldown_sec`：遇 429 / 额度耗尽后的自动冷却秒数（默认 `300`，跨客户端持久化到 `state/cooldowns/`）。
+    - `disabled`：设为 `true` 临时停用该渠道。
+
+### 1.1 多渠道权重顺延与 CC-Switch 一键导入
+
+同一个 Worker 可以挂载“官方订阅主渠道 + 第三方 API 备用渠道”：
+
+```json
+"claudeworker": {
+  "backend": "claude",
+  "cli": "/opt/homebrew/bin/claude",
+  "home": "/Users/你的用户名/.local/share/duet/homes/claudeworker",
+  "model": "claude-opus-5-5",
+  "effort": "high",
+  "channels": [
+    {
+      "name": "claude-official",
+      "weight": 100,
+      "max_concurrency": 2,
+      "unset_env": ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"],
+      "cooldown_sec": 300
+    },
+    {
+      "name": "claudeworker-api",
+      "weight": 50,
+      "max_concurrency": 50,
+      "env": {
+        "ANTHROPIC_BASE_URL": "https://your-api.example.com",
+        "ANTHROPIC_AUTH_TOKEN": "sk-..."
+      },
+      "cooldown_sec": 300
+    }
+  ]
+}
+```
+
+- **并发溢出顺延**：前 2 个并发任务优先使用 `claude-official`，第 3 个并发任务自动顺延占用 `claudeworker-api` 槽位。
+- **限流自动冷却与切备**：主渠道返回 429 / 额度耗尽时自动记入冷却并无缝重跑至下一权重健康渠道；冷却期结束后自动恢复优先。
+- **续接粘滞**：`resume` 同一 `thread_id` 时优先留在上次成功渠道以保留 Prompt Cache，仅当原渠道冷却时自动切换。
+- **从 CC-Switch 只读导入**：
+  ```sh
+  ~/.local/bin/duet cc-switch list --app claude
+  ~/.local/bin/duet cc-switch import claudeworker          # 预览（不改文件）
+  ~/.local/bin/duet cc-switch import claudeworker --apply  # 写入 duet.json (chmod 600)
+  ```
 - `overrides`：按 `scope:mode`（如 `coordinator:verify`）、`scope`（`coordinator` / `leaf`）或 `mode`（`build` / `verify`）把特定任务路由到指定 Provider；未命中时走 `default_provider`。
 - `coordinator_keep`：每个客户端保留的已结束总包任务数（默认 `200`）；超过后自动淘汰最老任务目录，空闲时由对应后端的 `Reclaim` 自动回收对应会话。
 

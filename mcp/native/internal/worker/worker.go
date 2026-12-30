@@ -5,6 +5,8 @@ package worker
 import (
 	"context"
 	"io"
+	"sort"
+	"strings"
 
 	"github.com/buerka/codex-mcp/internal/proc"
 )
@@ -53,6 +55,54 @@ type RunSpec struct {
 	FinalPath        string
 	EventsPath       string
 	StderrPath       string
+	Env              map[string]string
+	UnsetEnv         []string
+}
+
+// MergeEnv builds a deduplicated process environment by starting from base,
+// removing any keys in unset, and applying overrides on top.
+func MergeEnv(base []string, unset []string, overrides map[string]string) []string {
+	drop := make(map[string]struct{}, len(unset))
+	for _, k := range unset {
+		if k != "" {
+			drop[k] = struct{}{}
+		}
+	}
+	order := make([]string, 0, len(base)+len(overrides))
+	vals := make(map[string]string, len(base)+len(overrides))
+	for _, entry := range base {
+		k, v, ok := strings.Cut(entry, "=")
+		if !ok || k == "" {
+			continue
+		}
+		if _, skip := drop[k]; skip {
+			continue
+		}
+		if _, seen := vals[k]; !seen {
+			order = append(order, k)
+		}
+		vals[k] = v
+	}
+	if len(overrides) > 0 {
+		keys := make([]string, 0, len(overrides))
+		for k := range overrides {
+			if k != "" {
+				keys = append(keys, k)
+			}
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if _, seen := vals[k]; !seen {
+				order = append(order, k)
+			}
+			vals[k] = overrides[k]
+		}
+	}
+	out := make([]string, 0, len(order))
+	for _, k := range order {
+		out = append(out, k+"="+vals[k])
+	}
+	return out
 }
 
 // RunResult describes a finished (or failed to start) worker process.

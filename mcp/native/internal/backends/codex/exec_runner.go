@@ -68,20 +68,31 @@ func (r *ExecRunner) Run(ctx context.Context, spec worker.RunSpec, hooks worker.
 	args := append(BuildManagedFlags(spec, hookBin), BuildArgs(spec)...)
 	cmd := exec.Command(r.Bin, args...)
 	cmd.Dir = spec.Cwd
-	if spec.Managed {
-		dir := filepath.Dir(spec.FinalPath)
-		scratch := filepath.Join(dir, "scratch")
-		if err := os.MkdirAll(scratch, 0700); err != nil {
-			stdoutR.Close()
-			stdoutW.Close()
-			stderrFile.Close()
-			eventsFile.Close()
-			return res, err
+	if spec.Managed || len(spec.Env) > 0 || len(spec.UnsetEnv) > 0 {
+		overrides := make(map[string]string, len(spec.Env)+4)
+		for k, v := range spec.Env {
+			overrides[k] = v
 		}
-		cmd.Env = append(os.Environ(), "DUET_BACKEND=codex", "DUET_JOB_DIR="+dir, "DUET_TEST_DIR="+scratch)
-		if r.Home != "" {
-			cmd.Env = append(cmd.Env, "CODEX_HOME="+r.Home)
+		if spec.Managed {
+			dir := filepath.Dir(spec.FinalPath)
+			scratch := filepath.Join(dir, "scratch")
+			if err := os.MkdirAll(scratch, 0700); err != nil {
+				stdoutR.Close()
+				stdoutW.Close()
+				stderrFile.Close()
+				eventsFile.Close()
+				return res, err
+			}
+			overrides["DUET_BACKEND"] = "codex"
+			overrides["DUET_JOB_DIR"] = dir
+			overrides["DUET_TEST_DIR"] = scratch
+			if r.Home != "" {
+				if _, set := overrides["CODEX_HOME"]; !set {
+					overrides["CODEX_HOME"] = r.Home
+				}
+			}
 		}
+		cmd.Env = worker.MergeEnv(os.Environ(), spec.UnsetEnv, overrides)
 	}
 	cmd.Stdin = strings.NewReader(spec.Prompt)
 	cmd.Stdout = stdoutW

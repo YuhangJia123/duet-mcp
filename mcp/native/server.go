@@ -33,6 +33,7 @@ type App struct {
 	policy   *policy.Policy
 	backend  worker.Backend
 	backends map[string]worker.Backend
+	channels *channelRouter
 }
 
 func newApp(cfg config.Config, mgr *jobs.Manager, pol *policy.Policy) *App {
@@ -211,27 +212,56 @@ func (a *App) Run(ctx context.Context, req *mcp.CallToolRequest, in RunIn) (*mcp
 	}
 
 	var acquireSlot func() (*os.File, error)
-	if (a.unified() || a.route == "child") && a.home != "" && provName != "" {
-		limit := provCfg.MaxConcurrency
-		if limit <= 0 {
-			limit = 4
-		}
-		home := a.home
-		pool := provName
-		acquireSlot = func() (*os.File, error) {
-			f, err := session.Reserve(home, pool, limit)
-			if errors.Is(err, session.ErrBusy) {
-				return nil, jobs.ErrSlotBusy
-			}
-			return f, err
-		}
-	}
 	var jobRunner worker.Runner
 	if provBackend != nil && len(a.backends) > 0 {
 		if a.unified() && in.scope == "coordinator" {
 			jobRunner = &coordinator{base: provBackend, a: a}
 		} else {
 			jobRunner = provBackend
+		}
+	}
+	if (a.unified() || a.route == "child") && a.home != "" && provName != "" {
+		if len(provCfg.Channels) > 0 {
+			router := a.channels
+			if router == nil {
+				router = newChannelRouter(a.home)
+				a.channels = router
+			}
+			sticky := router.stickyChannel(in.ThreadID)
+			choice := &channelChoice{}
+			pName := provName
+			pCfg := provCfg
+			acquireSlot = func() (*os.File, error) {
+				f, ch, err := router.reserve(pName, pCfg, sticky, nil)
+				if err != nil {
+					return nil, err
+				}
+				choice.set(ch)
+				return f, nil
+			}
+			if jobRunner != nil {
+				jobRunner = &channelRunner{
+					base:     jobRunner,
+					router:   router,
+					provName: pName,
+					provCfg:  pCfg,
+					choice:   choice,
+				}
+			}
+		} else {
+			limit := provCfg.MaxConcurrency
+			if limit <= 0 {
+				limit = 4
+			}
+			home := a.home
+			pool := provName
+			acquireSlot = func() (*os.File, error) {
+				f, err := session.Reserve(home, pool, limit)
+				if errors.Is(err, session.ErrBusy) {
+					return nil, jobs.ErrSlotBusy
+				}
+				return f, err
+			}
 		}
 	}
 	snap, err := a.mgr.Submit(jobs.Request{

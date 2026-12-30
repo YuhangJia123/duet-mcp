@@ -16,14 +16,31 @@ import (
 	"github.com/buerka/codex-mcp/internal/worker"
 )
 
-// ProviderConfig defines one CLI + isolated CC-Switch API pool in duet.json.
+// ChannelConfig defines one upstream route/credential channel attached to a
+// worker provider. Channels decouple credentials and concurrency limits from
+// the worker identity (Home/sessions) and are tried by descending Weight.
+type ChannelConfig struct {
+	Name           string            `json:"name"`
+	Weight         int               `json:"weight,omitempty"`
+	MaxConcurrency int               `json:"max_concurrency,omitempty"`
+	Model          string            `json:"model,omitempty"`
+	Effort         string            `json:"effort,omitempty"`
+	Env            map[string]string `json:"env,omitempty"`
+	UnsetEnv       []string          `json:"unset_env,omitempty"`
+	SettingsFile   string            `json:"settings_file,omitempty"`
+	CooldownSec    int               `json:"cooldown_sec,omitempty"`
+	Disabled       bool              `json:"disabled,omitempty"`
+}
+
+// ProviderConfig defines one CLI worker identity and its optional upstream channels in duet.json.
 type ProviderConfig struct {
-	Backend        string `json:"backend"`
-	CLI            string `json:"cli,omitempty"`
-	Home           string `json:"home,omitempty"`
-	Model          string `json:"model,omitempty"`
-	Effort         string `json:"effort,omitempty"`
-	MaxConcurrency int    `json:"max_concurrency,omitempty"`
+	Backend        string          `json:"backend"`
+	CLI            string          `json:"cli,omitempty"`
+	Home           string          `json:"home,omitempty"`
+	Model          string          `json:"model,omitempty"`
+	Effort         string          `json:"effort,omitempty"`
+	MaxConcurrency int             `json:"max_concurrency,omitempty"`
+	Channels       []ChannelConfig `json:"channels,omitempty"`
 }
 
 // DuetConfig is the single source of truth loaded from ~/.local/share/duet/duet.json.
@@ -107,6 +124,60 @@ func (c *DuetConfig) normalizeAndValidate() error {
 		if p.MaxConcurrency < 1 || p.MaxConcurrency > 256 {
 			return fmt.Errorf("duet.json: provider %q max_concurrency must be 1..256", name)
 		}
+		if len(p.Channels) > 0 {
+			seenCh := make(map[string]struct{}, len(p.Channels))
+			enabled := 0
+			for i := range p.Channels {
+				ch := &p.Channels[i]
+				if !session.ValidPool(ch.Name) {
+					return fmt.Errorf("duet.json: provider %q has invalid channel name %q", name, ch.Name)
+				}
+				if _, dup := seenCh[ch.Name]; dup {
+					return fmt.Errorf("duet.json: provider %q has duplicate channel %q", name, ch.Name)
+				}
+				seenCh[ch.Name] = struct{}{}
+				if !session.ValidPool(ch.poolKey(name)) {
+					return fmt.Errorf("duet.json: provider %q channel %q combined pool name exceeds 48 chars", name, ch.Name)
+				}
+				if ch.Weight < 0 {
+					return fmt.Errorf("duet.json: provider %q channel %q weight must be >= 1", name, ch.Name)
+				}
+				if ch.Weight == 0 {
+					ch.Weight = 100
+				}
+				if ch.MaxConcurrency == 0 {
+					ch.MaxConcurrency = p.MaxConcurrency
+				}
+				if ch.MaxConcurrency < 1 || ch.MaxConcurrency > 256 {
+					return fmt.Errorf("duet.json: provider %q channel %q max_concurrency must be 1..256", name, ch.Name)
+				}
+				switch ch.Effort {
+				case "", "low", "medium", "high", "xhigh", "max":
+				default:
+					return fmt.Errorf("duet.json: provider %q channel %q has invalid effort %q", name, ch.Name, ch.Effort)
+				}
+				if ch.SettingsFile != "" {
+					if !filepath.IsAbs(ch.SettingsFile) {
+						return fmt.Errorf("duet.json: provider %q channel %q settings_file must be absolute", name, ch.Name)
+					}
+					if st, err := os.Stat(ch.SettingsFile); err != nil || st.IsDir() {
+						return fmt.Errorf("duet.json: provider %q channel %q settings_file unavailable: %s", name, ch.Name, ch.SettingsFile)
+					}
+				}
+				if ch.CooldownSec < 0 || ch.CooldownSec > 86400 {
+					return fmt.Errorf("duet.json: provider %q channel %q cooldown_sec must be 0..86400", name, ch.Name)
+				}
+				if ch.CooldownSec == 0 {
+					ch.CooldownSec = 300
+				}
+				if !ch.Disabled {
+					enabled++
+				}
+			}
+			if enabled == 0 {
+				return fmt.Errorf("duet.json: provider %q must have at least one enabled channel", name)
+			}
+		}
 		if p.CLI == "" && p.Backend == "codex" && codexEnv != "" {
 			p.CLI = codexEnv
 		}
@@ -155,12 +226,52 @@ func (c DuetConfig) moduleEnabled(name string) bool {
 	return slices.Contains(c.Modules, name)
 }
 
+func (ch ChannelConfig) poolKey(provider string) string {
+	return provider + "__" + ch.Name
+}
+
+func (p ProviderConfig) activeChannels() []ChannelConfig {
+	if len(p.Channels) == 0 {
+		return nil
+	}
+	out := make([]ChannelConfig, 0, len(p.Channels))
+	for _, ch := range p.Channels {
+		if !ch.Disabled {
+			out = append(out, ch)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].Weight > out[j].Weight
+	})
+	return out
+}
+
+func (p ProviderConfig) effectiveCapacity() int {
+	if len(p.Channels) == 0 {
+		if p.MaxConcurrency > 0 {
+			return p.MaxConcurrency
+		}
+		return 4
+	}
+	total := 0
+	for _, ch := range p.Channels {
+		if !ch.Disabled && ch.MaxConcurrency > 0 {
+			total += ch.MaxConcurrency
+		}
+	}
+	if total <= 0 {
+		return 4
+	}
+	if total > 256 {
+		return 256
+	}
+	return total
+}
+
 func (c DuetConfig) totalCapacity() int {
 	total := 0
 	for _, p := range c.Providers {
-		if p.MaxConcurrency > 0 {
-			total += p.MaxConcurrency
-		}
+		total += p.effectiveCapacity()
 	}
 	if total <= 0 {
 		return 4
