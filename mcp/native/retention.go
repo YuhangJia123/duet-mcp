@@ -71,6 +71,20 @@ func defaultCodexHome() string {
 	return filepath.Join(uh, ".codex")
 }
 
+func defaultClaudeHome() string {
+	if env := os.Getenv("CLAUDE_CONFIG_DIR"); env != "" {
+		if abs, err := filepath.Abs(env); err == nil {
+			return abs
+		}
+		return env
+	}
+	uh, err := os.UserHomeDir()
+	if err != nil || uh == "" {
+		return ""
+	}
+	return filepath.Join(uh, ".claude")
+}
+
 func retainTargets(cfg DuetConfig, backends map[string]worker.Backend) []retainTarget {
 	seen := make(map[string]struct{})
 	var out []retainTarget
@@ -81,8 +95,13 @@ func retainTargets(cfg DuetConfig, backends map[string]worker.Backend) []retainT
 			continue
 		}
 		h := p.Home
-		if h == "" && p.Backend == "codex" {
-			h = defaultCodexHome()
+		if h == "" {
+			switch p.Backend {
+			case "codex":
+				h = defaultCodexHome()
+			case "claude":
+				h = defaultClaudeHome()
+			}
 		}
 		if h == "" {
 			continue

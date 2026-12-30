@@ -120,7 +120,6 @@ func (a *App) assign(ctx context.Context, r *mcp.CallToolRequest, q Assignment) 
 		OutputSchema: q.Schema,
 		Ephemeral:    q.Ephemeral,
 		Sandbox:      "read-only",
-		Effort:       "high",
 	}
 
 	if a.unified() {
@@ -131,19 +130,14 @@ func (a *App) assign(ctx context.Context, r *mcp.CallToolRequest, q Assignment) 
 			return ToolError(fmt.Errorf("scope must be coordinator or leaf"))
 		}
 		in.scope = scope
-		if q.Mode == "build" {
-			if q.ReadOnly {
-				in.Effort = "medium"
-			} else {
-				in.Sandbox = "workspace-write"
-			}
+		if q.Mode == "build" && !q.ReadOnly {
+			in.Sandbox = "workspace-write"
 		}
 		if scope == "leaf" {
 			if q.Thread != "" || q.Replaces != "" {
 				return ToolError(fmt.Errorf("ephemeral leaf tasks cannot resume or replace"))
 			}
 			in.Ephemeral = true
-			in.Effort = "medium"
 			if q.Timeout == nil {
 				n := int64(300)
 				in.TimeoutSec = &n
@@ -176,7 +170,6 @@ func (a *App) assign(ctx context.Context, r *mcp.CallToolRequest, q Assignment) 
 		}
 		in.TimeoutSec = &n
 		in.Ephemeral = true
-		in.Effort = "medium"
 		if !a.network {
 			v := false
 			in.Network = &v

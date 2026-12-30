@@ -171,7 +171,7 @@ func (a *App) Run(ctx context.Context, req *mcp.CallToolRequest, in RunIn) (*mcp
 		timeout = time.Duration(*in.TimeoutSec) * time.Second
 	}
 	switch in.Effort {
-	case "", "low", "medium", "high", "xhigh":
+	case "", "low", "medium", "high", "xhigh", "max":
 	default:
 		return ToolError(fmt.Errorf("invalid reasoning_effort"))
 	}
@@ -179,6 +179,16 @@ func (a *App) Run(ctx context.Context, req *mcp.CallToolRequest, in RunIn) (*mcp
 	provName, provCfg, provBackend := a.providerFor(in.scope, in.mode)
 	if in.Model == "" && provCfg.Model != "" {
 		in.Model = provCfg.Model
+	}
+	if in.Effort == "" && provCfg.Effort != "" {
+		in.Effort = provCfg.Effort
+	}
+	if in.Effort == "" && (a.unified() || a.route == "child") {
+		if in.scope == "coordinator" && !(in.mode == "build" && sandbox == policy.SandboxReadOnly) {
+			in.Effort = "high"
+		} else {
+			in.Effort = "medium"
+		}
 	}
 	managed, err := a.workerConfig(&in)
 	if err != nil {

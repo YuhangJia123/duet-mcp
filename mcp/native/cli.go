@@ -102,8 +102,8 @@ func duet(args []string) error {
 			if err != nil && firstErr == nil {
 				firstErr = err
 			}
-			fmt.Printf("provider=%s backend=%s cli=%s home=%s model=%s max_concurrency=%d\n",
-				name, p.Backend, bin, p.Home, p.Model, p.MaxConcurrency)
+			fmt.Printf("provider=%s backend=%s cli=%s home=%s model=%s effort=%s max_concurrency=%d\n",
+				name, p.Backend, bin, p.Home, p.Model, p.Effort, p.MaxConcurrency)
 		}
 		return firstErr
 	case "retention":

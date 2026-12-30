@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/buerka/codex-mcp/internal/backends/claude"
 	"github.com/buerka/codex-mcp/internal/backends/codex"
 	"github.com/buerka/codex-mcp/internal/gpu"
 	"github.com/buerka/codex-mcp/internal/session"
@@ -21,6 +22,7 @@ type ProviderConfig struct {
 	CLI            string `json:"cli,omitempty"`
 	Home           string `json:"home,omitempty"`
 	Model          string `json:"model,omitempty"`
+	Effort         string `json:"effort,omitempty"`
 	MaxConcurrency int    `json:"max_concurrency,omitempty"`
 }
 
@@ -83,8 +85,13 @@ func (c *DuetConfig) normalizeAndValidate() error {
 		if !session.ValidPool(name) {
 			return fmt.Errorf("duet.json: invalid provider name %q", name)
 		}
-		if p.Backend != "codex" {
+		if p.Backend != "codex" && p.Backend != "claude" {
 			return fmt.Errorf("duet.json: provider %q uses unsupported backend %q", name, p.Backend)
+		}
+		switch p.Effort {
+		case "", "low", "medium", "high", "xhigh", "max":
+		default:
+			return fmt.Errorf("duet.json: provider %q has invalid effort %q", name, p.Effort)
 		}
 		if p.Home != "" {
 			if !filepath.IsAbs(p.Home) {
@@ -102,6 +109,11 @@ func (c *DuetConfig) normalizeAndValidate() error {
 		}
 		if p.CLI == "" && p.Backend == "codex" && codexEnv != "" {
 			p.CLI = codexEnv
+		}
+		if p.CLI == "" && p.Backend == "claude" {
+			if env := os.Getenv("CLAUDE_BIN"); env != "" {
+				p.CLI = env
+			}
 		}
 		c.Providers[name] = p
 	}
@@ -172,6 +184,8 @@ func locateProviderCLI(p ProviderConfig) (string, error) {
 	switch p.Backend {
 	case "codex":
 		return codex.Locate(p.CLI)
+	case "claude":
+		return claude.Locate(p.CLI)
 	default:
 		return "", fmt.Errorf("unsupported backend %q", p.Backend)
 	}
@@ -185,6 +199,12 @@ func openBackend(p ProviderConfig) (worker.Backend, error) {
 			return nil, err
 		}
 		return &codex.ExecRunner{Bin: bin, Home: p.Home}, nil
+	case "claude":
+		bin, err := claude.Locate(p.CLI)
+		if err != nil {
+			return nil, err
+		}
+		return &claude.ExecRunner{Bin: bin, Home: p.Home}, nil
 	default:
 		return nil, fmt.Errorf("unsupported backend %q", p.Backend)
 	}
@@ -197,6 +217,8 @@ func translateBackendHook(backend string, in io.Reader, out io.Writer, eval work
 	switch backend {
 	case "codex":
 		return codex.TranslateHook(in, out, eval)
+	case "claude":
+		return claude.TranslateHook(in, out, eval)
 	default:
 		return fmt.Errorf("unsupported hook backend %q", backend)
 	}

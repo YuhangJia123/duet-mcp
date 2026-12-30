@@ -43,10 +43,11 @@ Duet 废除了旧版分散的 `host.json`、`policies.json`、`modules.json`，�
 ### 字段说明
 
 - `providers.<name>`：
-  - `backend`：CLI 后端类型（当前内置 `"codex"`；未来新增 `internal/backends/<name>` 即可即插即用）。
-  - `cli`：CLI 可执行文件绝对路径（省略时从 `CODEX_BIN` 或 `PATH` 查找）。
-  - `home`：该 API 渠道专属的独立 Home 目录（必须已存在且为绝对路径；**强烈建议独立于个人桌面端 `~/.codex`**，实现 100% 隔离与零误伤自动回收）。
+  - `backend`：CLI 后端类型（内置 `"codex"` 与 `"claude"`；未来新增其他 CLI 只需添加 `internal/backends/<name>` 并在 `settings.go` 登记）。
+  - `cli`：CLI 可执行文件绝对路径（省略时从 `CODEX_BIN` / `CLAUDE_BIN` 或 `PATH` 查找）。
+  - `home`：该 API 渠道专属的独立 Home 目录（必须已存在且为绝对路径；**强烈建议独立于个人桌面端 `~/.codex` / `~/.claude`**，实现 100% 隔离与零误伤自动回收）。
   - `model`：该渠道默认模型。
+  - `effort`：可选默认推理档位（`low` / `medium` / `high` / `xhigh` / `max`）。
   - `max_concurrency`：该 API 渠道的真实并发上限（`1..256`，默认 `4`）。
 - `overrides`：按 `scope:mode`（如 `coordinator:verify`）、`scope`（`coordinator` / `leaf`）或 `mode`（`build` / `verify`）把特定任务路由到指定 Provider；未命中时走 `default_provider`。
 - `coordinator_keep`：每个客户端保留的已结束总包任务数（默认 `200`）；超过后自动淘汰最老任务目录，空闲时由对应后端的 `Reclaim` 自动回收对应会话。

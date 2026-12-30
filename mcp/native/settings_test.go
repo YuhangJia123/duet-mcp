@@ -50,11 +50,21 @@ func TestLoadDuetConfigMultiProviderAndRouting(t *testing.T) {
       "cli": "/opt/codex",
       "home": ` + quoted(poolB) + `,
       "model": "gpt-audit",
+      "effort": "high",
       "max_concurrency": 16
+    },
+    "claude-coder": {
+      "backend": "claude",
+      "cli": "/opt/claude",
+      "home": ` + quoted(poolA) + `,
+      "model": "claude-opus",
+      "effort": "high",
+      "max_concurrency": 50
     }
   },
   "default_provider": "codex-primary",
   "overrides": {
+    "build": "claude-coder",
     "coordinator:verify": "codex-audit",
     "coordinator": "codex-primary"
   },
@@ -68,8 +78,8 @@ func TestLoadDuetConfigMultiProviderAndRouting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.totalCapacity() != 66 {
-		t.Fatalf("totalCapacity = %d, want 66", cfg.totalCapacity())
+	if cfg.totalCapacity() != 116 {
+		t.Fatalf("totalCapacity = %d, want 116", cfg.totalCapacity())
 	}
 	if cfg.CoordinatorKeep != 120 {
 		t.Fatalf("coordinator_keep = %d", cfg.CoordinatorKeep)
@@ -81,9 +91,9 @@ func TestLoadDuetConfigMultiProviderAndRouting(t *testing.T) {
 	if name != "codex-audit" || prov.Home != poolB || prov.MaxConcurrency != 16 {
 		t.Fatalf("resolved verify = %s %+v", name, prov)
 	}
-	name, prov = cfg.resolveProvider("leaf:build", "leaf")
-	if name != "codex-primary" || prov.Home != poolA || prov.MaxConcurrency != 50 {
-		t.Fatalf("resolved leaf = %s %+v", name, prov)
+	name, prov = cfg.resolveProvider("leaf:build", "leaf", "build")
+	if name != "claude-coder" || prov.Backend != "claude" || prov.Effort != "high" || prov.MaxConcurrency != 50 {
+		t.Fatalf("resolved build leaf = %s %+v", name, prov)
 	}
 }
 
@@ -98,6 +108,7 @@ func TestLoadDuetConfigRejectsInvalid(t *testing.T) {
 		{"unknown_default", `{"providers":{"a":{"backend":"codex"}},"default_provider":"b"}`, "not found"},
 		{"bad_pool_name", `{"providers":{"../x":{"backend":"codex"}},"default_provider":"../x"}`, "invalid provider name"},
 		{"bad_backend", `{"providers":{"a":{"backend":"unknown"}},"default_provider":"a"}`, "unsupported backend"},
+		{"bad_effort", `{"providers":{"a":{"backend":"claude","effort":"turbo"}},"default_provider":"a"}`, "invalid effort"},
 		{"rel_home", `{"providers":{"a":{"backend":"codex","home":"rel/dir"}},"default_provider":"a"}`, "absolute"},
 		{"missing_home", `{"providers":{"a":{"backend":"codex","home":"/nonexistent-duet-pool-xyz"}},"default_provider":"a"}`, "unavailable"},
 		{"bad_concurrency", `{"providers":{"a":{"backend":"codex","max_concurrency":300}},"default_provider":"a"}`, "1..256"},

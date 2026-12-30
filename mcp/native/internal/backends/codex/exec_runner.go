@@ -78,7 +78,7 @@ func (r *ExecRunner) Run(ctx context.Context, spec worker.RunSpec, hooks worker.
 			eventsFile.Close()
 			return res, err
 		}
-		cmd.Env = append(os.Environ(), "DUET_JOB_DIR="+dir, "DUET_TEST_DIR="+scratch)
+		cmd.Env = append(os.Environ(), "DUET_BACKEND=codex", "DUET_JOB_DIR="+dir, "DUET_TEST_DIR="+scratch)
 		if r.Home != "" {
 			cmd.Env = append(cmd.Env, "CODEX_HOME="+r.Home)
 		}
