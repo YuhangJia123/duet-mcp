@@ -1,6 +1,6 @@
 ---
 name: duet
-description: Duet v2 通用多 Agent 协作开发与独立审计工作流（2x2 正交模式 + DAG 拓扑调度 + 硬门禁验证）。
+description: Duet 通用多 Agent 协作开发与独立审计工作流（2x2 正交模式 + DAG 拓扑调度 + 硬门禁验证）。
 ---
 
 # Duet

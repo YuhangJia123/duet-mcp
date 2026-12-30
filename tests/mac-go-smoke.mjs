@@ -16,7 +16,8 @@ for (const key of ['duet']) {
   try {
     send('initialize', {protocolVersion: '2025-06-18', capabilities: {}, clientInfo: {name: 'local-check', version: '2'}}, 1)
     const init = JSON.parse((await stream.next()).value)
-    assert.ok(init.result.serverInfo.version.startsWith('v2.'), `unexpected version: ${init.result.serverInfo.version}`)
+    assert.equal(init.result.serverInfo.name, 'duet')
+    assert.ok(init.result.serverInfo.version.length > 0, 'empty server version')
     send('notifications/initialized', {})
     send('tools/list', {}, 2)
     const entries = JSON.parse((await stream.next()).value).result.tools

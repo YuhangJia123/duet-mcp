@@ -1,6 +1,6 @@
 # 单一配置 `duet.json`、CC-Switch 多 API 池与多客户端共用
 
-Duet v2 废除了旧版分散的 `host.json`、`policies.json`、`modules.json`，全系统仅使用唯一配置源：
+Duet 废除了旧版分散的 `host.json`、`policies.json`、`modules.json`，全系统仅使用唯一配置源：
 
 ```text
 ~/.local/share/duet/duet.json

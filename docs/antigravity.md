@@ -1,6 +1,6 @@
-# 在 Mac 上首次接入反重力（Duet v2）
+# 在 Mac 上首次接入反重力
 
-这份指南使用 Mac 上的默认目录。已经装过旧版 Duet 的用户请看 [Mac 升级指南](mac-upgrade.md)。仓库根目录的 Python 脚本用于[历史部署](legacy-python.md)，首次接入 Go v2 版时不需要运行。
+这份指南使用 Mac 上的默认目录。已经装过旧版 Duet 的用户请看 [Mac 升级指南](mac-upgrade.md)。仓库根目录的 Python 脚本用于[历史部署](legacy-python.md)，首次接入 Go 版时不需要运行。
 
 ## 1. 检查准备工作
 
@@ -29,7 +29,7 @@ codex login status
   fi
   command -v codex >/dev/null
   mkdir -p "$HOME/.local/bin" "$HOME/.local/share/duet"
-  (cd mcp/native && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=v2.0.0" -o "$bin" .)
+  (cd mcp/native && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=duet" -o "$bin" .)
   "$bin" doctor
   mkdir -p "$skill/references"
   "$bin" skill antigravity > "$skill/SKILL.md"

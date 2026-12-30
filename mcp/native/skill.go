@@ -26,7 +26,7 @@ func renderSkill(host string, w io.Writer) error {
 	if host != "codex" && host != "antigravity" && host != "codex-mcp" {
 		return fmt.Errorf("expected codex, codex-mcp or antigravity")
 	}
-	fmt.Fprintf(w, "---\nname: duet\ndescription: Duet v2 通用多 Agent 协作开发与独立审计工作流（2x2 正交模式 + DAG 拓扑调度 + 硬门禁验证）。\n---\n\n# Duet\n\n## 共同规则\n\n%s\n## 工作模式（2x2 正交）\n", templateText("rules"))
+	fmt.Fprintf(w, "---\nname: duet\ndescription: Duet 通用多 Agent 协作开发与独立审计工作流（2x2 正交模式 + DAG 拓扑调度 + 硬门禁验证）。\n---\n\n# Duet\n\n## 共同规则\n\n%s\n## 工作模式（2x2 正交）\n", templateText("rules"))
 	for _, k := range []string{"build", "verify"} {
 		fmt.Fprintf(w, "\n### mode=%s\n\n%s", k, modeText(modeProfiles[k]))
 	}

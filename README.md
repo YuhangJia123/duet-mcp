@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🎭 Duet MCP (v2)
+# 🎭 Duet MCP
 
 **让多个 AI 按清晰的层级与依赖分工协作，最后在一个聊天窗口里交付经过独立审计与实测验真的结果。**
 
@@ -9,15 +9,15 @@
 [![Clients](https://img.shields.io/badge/Clients-Antigravity%20%7C%20Codex-111827?style=flat-square)](#-我该装哪个)
 [![License](https://img.shields.io/badge/License-MIT-22C55E?style=flat-square)](mcp/native/LICENSE)
 
-[快速开始（AI 全自动安装）](#-给-ai-的全自动安装提示词) · [v2 四层架构](#-v2-四层零补丁架构) · [日常用法](#-日常怎么用) · [手动安装](#-手动安装) · [进阶文档](#-进阶文档)
+[快速开始（AI 全自动安装）](#-给-ai-的全自动安装提示词) · [四层架构](#-四层架构) · [日常用法](#-日常怎么用) · [手动安装](#-手动安装) · [进阶文档](#-进阶文档)
 
 </div>
 
 ---
 
-## ✨ 为什么用 Duet v2？
+## ✨ 为什么用 Duet？
 
-写代码、做科研或重构大项目时，单个 AI 容易上下文爆炸、既当运动员又当裁判员。**Duet v2** 做了彻底的四层解耦重构：
+写代码、做科研或重构大项目时，单个 AI 容易上下文爆炸、既当运动员又当裁判员。**Duet** 采用四层解耦设计：
 
 - **模式、功能、Worker（CLI）、API 渠道（CC-Switch）四层分离**：上层零 CLI 参数泄漏，换新 CLI 只需新增 `internal/backends/<name>` 适配器。
 - **`2×2` 正交分工（2 层封顶，小活自动退化为 1 层）**：
@@ -27,11 +27,11 @@
 - **单一配置 `duet.json` + CC-Switch 多 API 并发池**：同一个 CLI 可绑定多个独立 Home 目录对应不同 API，按各渠道真实 `max_concurrency` 独立限流，彻底告别写死的 `3` / `16` 上限与桌面会话污染。
 - **硬执行通用开发工作流**：内置五条架构防线（A–E）、算法/语义内核 ≠ 代码实现壳、防御性代码四类净增统计，以及 `duet_summary` 自动亮牌 `verdict=` / `approval=NEED_APPROVAL`。
 
-详见 [Duet v2 架构与通用开发工作流终稿](docs/architecture-blueprint.md)。
+详见 [Duet 架构与通用开发工作流](docs/architecture-blueprint.md)。
 
 ---
 
-## 🧭 v2 四层零补丁架构
+## 🧭 四层架构
 
 ```mermaid
 flowchart LR
@@ -64,7 +64,7 @@ flowchart LR
 ### 方式一：安装到 Antigravity（反重力 · macOS / Linux 通用）
 
 ```text
-请帮我全自动安装并配置 Duet MCP v2（仓库地址：https://github.com/YuhangJia123/duet-mcp）到当前机器的 Antigravity 客户端，严格按以下步骤执行：
+请帮我全自动安装并配置 Duet MCP（仓库地址：https://github.com/YuhangJia123/duet-mcp）到当前机器的 Antigravity 客户端，严格按以下步骤执行：
 
 1. 环境检查：
    - 检查 `go version`（需 Go 1.25.0 或更高版本）以及 `command -v codex`（确认 Codex CLI 存在）。如缺少依赖，先明确告知我缺失项并停止。
@@ -72,7 +72,7 @@ flowchart LR
 
 2. 获取源码并编译 Go 原生程序：
    - 将 https://github.com/YuhangJia123/duet-mcp 克隆到临时目录（或拉取最新 main）。
-   - 进入 `mcp/native` 执行 `CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=v2.0.0" -o ~/.local/bin/duet .`，并运行 `~/.local/bin/duet doctor` 验证程序可用。
+   - 进入 `mcp/native` 执行 `CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=duet" -o ~/.local/bin/duet .`，并运行 `~/.local/bin/duet doctor` 验证程序可用。
 
 3. 安装 Antigravity Skill：
    - 创建 `~/.gemini/config/skills/duet/references`。
@@ -97,7 +97,7 @@ flowchart LR
 ### 方式二：安装到 Codex（零依赖，仅安装 Skill）
 
 ```text
-请帮我从 https://github.com/YuhangJia123/duet-mcp 全自动安装 Duet v2 的 Codex Skill：
+请帮我从 https://github.com/YuhangJia123/duet-mcp 全自动安装 Duet 的 Codex Skill：
 
 1. 克隆（或更新）该仓库到临时目录，定位到 `skill/codex/duet`。
 2. 如果 `~/.codex/skills/duet` 已存在，先备份到 `~/.codex/skills-backup-duet-<时间戳>`。
@@ -139,7 +139,7 @@ flowchart LR
 
 ```sh
 mkdir -p "$HOME/.local/bin" "$HOME/.gemini/config/skills/duet/references"
-(cd mcp/native && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=v2.0.0" -o "$HOME/.local/bin/duet" .)
+(cd mcp/native && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=duet" -o "$HOME/.local/bin/duet" .)
 "$HOME/.local/bin/duet" doctor
 "$HOME/.local/bin/duet" skill antigravity > "$HOME/.gemini/config/skills/duet/SKILL.md"
 cp skill/go/workers.md skill/go/handoff.md "$HOME/.gemini/config/skills/duet/references/"
@@ -155,10 +155,10 @@ cp skill/go/workers.md skill/go/handoff.md "$HOME/.gemini/config/skills/duet/ref
 
 | 文档 | 内容 |
 | :--- | :--- |
-| [docs/architecture-blueprint.md](docs/architecture-blueprint.md) | Duet v2 四层架构与通用开发工作流终稿 |
+| [docs/architecture-blueprint.md](docs/architecture-blueprint.md) | Duet 四层架构与通用开发工作流 |
 | [docs/worker-config.md](docs/worker-config.md) | 单一配置 `duet.json` 与 CC-Switch 多 API 并发池指南 |
 | [docs/antigravity.md](docs/antigravity.md) | Mac / Linux 首次接入反重力完整指南 |
-| [docs/mac-upgrade.md](docs/mac-upgrade.md) | 已有 Mac 完整安装升级到 v2 步骤 |
+| [docs/mac-upgrade.md](docs/mac-upgrade.md) | 已有 Mac 完整安装的升级步骤 |
 | [skill/go/workers.md](skill/go/workers.md) | `2×2` 模式、DAG 依赖、时间预算与测试凭据规范 |
 | [skill/go/handoff.md](skill/go/handoff.md) | 服务故障时的安全交接与恢复流程 |
 | [mcp/native/prompts](mcp/native/prompts) | 分角色提示词与共同协作宪法原文 |
