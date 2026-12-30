@@ -2,16 +2,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"github.com/buerka/codex-mcp/internal/codex"
-	"github.com/buerka/codex-mcp/internal/config"
-	"github.com/buerka/codex-mcp/internal/gpu"
-	"github.com/buerka/codex-mcp/internal/jobs"
-	"github.com/buerka/codex-mcp/internal/modules"
-	"github.com/buerka/codex-mcp/internal/policy"
-	"github.com/buerka/codex-mcp/internal/session"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"net"
 	"os"
 	"os/signal"
@@ -20,30 +11,17 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/buerka/codex-mcp/internal/config"
+	"github.com/buerka/codex-mcp/internal/gpu"
+	"github.com/buerka/codex-mcp/internal/jobs"
+	"github.com/buerka/codex-mcp/internal/modules"
+	"github.com/buerka/codex-mcp/internal/policy"
+	"github.com/buerka/codex-mcp/internal/session"
+	"github.com/buerka/codex-mcp/internal/worker"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-type hostConfig struct {
-	CLI, Sol, Astra, Conda string
-	GPU                    gpu.Config
-}
-
-func readJSON(path string, v any) error {
-	b, e := os.ReadFile(path)
-	if e != nil {
-		return e
-	}
-	return json.Unmarshal(b, v)
-}
-func readHost(home string) (h hostConfig, e error) {
-	e = readJSON(filepath.Join(home, "host.json"), &h)
-	if os.IsNotExist(e) {
-		e = nil
-	}
-	if bin := os.Getenv("CODEX_BIN"); bin != "" {
-		h.CLI = bin
-	}
-	return
-}
 func homeDir() (string, error) {
 	if h := os.Getenv("DUET_HOME"); h != "" {
 		return filepath.Abs(h)
@@ -51,9 +29,15 @@ func homeDir() (string, error) {
 	h, e := os.UserHomeDir()
 	return filepath.Join(h, ".local", "share", "duet"), e
 }
+
 func validRoute(s string) bool {
 	return s == "antigravity" || s == "codex" || s == "direct" || s == "review" || s == "audit"
 }
+
+func serviceDir(home, route string) string {
+	return filepath.Join(home, "state", route)
+}
+
 func duet(args []string) error {
 	if args[0] == "skill" && len(args) == 2 {
 		return renderSkill(args[1], os.Stdout)
@@ -71,7 +55,7 @@ func duet(args []string) error {
 	if e != nil {
 		return e
 	}
-	h, e := readHost(home)
+	dcfg, e := loadDuetConfig(home)
 	if e != nil {
 		return e
 	}
@@ -84,7 +68,7 @@ func duet(args []string) error {
 		case "serve":
 			return session.ProxyContext(ctx, dir, []string{"resident", route})
 		case "resident":
-			return runService(ctx, home, route, h, false)
+			return runService(ctx, home, route, dcfg, false)
 		}
 	}
 	switch args[0] {
@@ -105,26 +89,36 @@ func duet(args []string) error {
 			return listen(ctx, home, args[1])
 		}
 	case "audit":
-		return runService(ctx, home, "audit", h, true)
+		return runService(ctx, home, "audit", dcfg, true)
 	case "gpu-mcp":
-		return gpu.Start(ctx, h.GPU)
+		return gpu.Start(ctx, dcfg.GPU)
 	case "doctor":
-		bin, err := codex.Locate(h.CLI)
-		fmt.Printf("Duet %s %s/%s\nhome=%s\ncli=%s\ngpu=%t\nconda=%s\n", version, runtime.GOOS, runtime.GOARCH, home, bin, gpu.Available(h.GPU), h.Conda)
-		return err
+		fmt.Printf("Duet %s %s/%s\nhome=%s\ndefault_provider=%s\ngpu=%t\nconda=%s\n",
+			version, runtime.GOOS, runtime.GOARCH, home, dcfg.DefaultProvider, gpu.Available(dcfg.GPU), dcfg.Conda)
+		var firstErr error
+		for _, name := range dcfg.sortedProviderNames() {
+			p := dcfg.Providers[name]
+			bin, err := locateProviderCLI(p)
+			if err != nil && firstErr == nil {
+				firstErr = err
+			}
+			fmt.Printf("provider=%s backend=%s cli=%s home=%s model=%s max_concurrency=%d\n",
+				name, p.Backend, bin, p.Home, p.Model, p.MaxConcurrency)
+		}
+		return firstErr
+	case "retention":
+		backends, err := openBackends(dcfg)
+		if err != nil {
+			return err
+		}
+		return runRetentionCLI(ctx, home, dcfg, backends, args[1:])
 	case "workspace", "scratch", "research", "cc-switch":
 		return modules.Run(args, home)
 	}
-	return fmt.Errorf("usage: duet doctor | serve direct|review | listen TICKET | workspace | research envs | scratch | handoff | cc-switch")
+	return fmt.Errorf("usage: duet doctor | serve direct|review | listen TICKET | retention [route] [--apply] | workspace | research envs | scratch | handoff | cc-switch")
 }
-func serviceDir(home, route string) string {
-	d := filepath.Join(home, "state-go", route)
-	if route == "antigravity" || route == "codex" {
-		return filepath.Join(d, version)
-	}
-	return d
-}
-func runService(ctx context.Context, home, route string, h hostConfig, stdio bool) error {
+
+func runService(ctx context.Context, home, route string, dcfg DuetConfig, stdio bool) error {
 	cfg, e := config.Load()
 	if e != nil {
 		return e
@@ -137,46 +131,54 @@ func runService(ctx context.Context, home, route string, h hostConfig, stdio boo
 			return e
 		}
 	}
-	var policies map[string]struct{ Limit, Keep int }
-	if e := readJSON(filepath.Join(home, "policies.json"), &policies); e != nil && !os.IsNotExist(e) {
-		return e
-	}
-	p := policies[route]
-	unified := route == "antigravity" || route == "codex"
-	if unified {
-		p = policies["review"]
-		p.Keep = 200
-		if p.Limit == 0 {
-			p.Limit = 3
-		}
-	}
-	if p.Limit > 0 {
-		cfg.MaxConcurrency = p.Limit
-	}
-	if p.Keep > 0 {
-		cfg.Retention = p.Keep
-	}
+	cfg.MaxConcurrency = dcfg.totalCapacity()
+	cfg.Retention = dcfg.CoordinatorKeep
 	cfg.AllowFullAccess = false
 	if e := cfg.Validate(); e != nil {
 		return e
 	}
-	bin, e := codex.Locate(h.CLI)
+	backends, e := openBackends(dcfg)
 	if e != nil {
 		return e
 	}
+	defaultBackend := backends[dcfg.DefaultProvider]
 	pol, e := policy.New(cfg.Root, false)
 	if e != nil {
 		return e
 	}
 	a := newApp(cfg, nil, pol)
-	var runner codex.Runner = &codex.ExecRunner{Bin: bin}
+	a.duetCfg = dcfg
+	a.backends = backends
+	a.backend = defaultBackend
+	unified := route == "antigravity" || route == "codex"
+	var runner worker.Runner = defaultBackend
 	if unified {
-		a.hierarchy = &hierarchy{capacity: policies["direct"].Limit}
-		runner = &coordinator{runner, a}
+		a.hierarchy = &hierarchy{}
+		runner = &coordinator{base: defaultBackend, a: a}
 	}
-	mgr, e := jobs.New(cfg, runner)
+	var ret *retainer
+	var hooks jobs.LifecycleHooks
+	if !stdio && route != "audit" {
+		ret = newRetainer(home, route, dir, retainTargets(dcfg, backends))
+		hooks = jobs.LifecycleHooks{
+			OnEvict: func(ev jobs.Evicted) error {
+				if ev.Ephemeral || ev.ThreadID == "" {
+					return nil
+				}
+				return ret.recordReleased(ev.ThreadID)
+			},
+			OnSettled: func() {
+				ret.triggerAsync()
+			},
+		}
+	}
+	mgr, e := jobs.NewWithHooks(cfg, runner, hooks)
 	if e != nil {
 		return e
+	}
+	if ret != nil {
+		ret.setManager(mgr)
+		ret.triggerAsync()
 	}
 	defer func() {
 		c, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -195,9 +197,11 @@ func runService(ctx context.Context, home, route string, h hostConfig, stdio boo
 		}
 	})
 }
+
 func listen(ctx context.Context, home, ticket string) error {
 	return connectTicket(ctx, home, ticket, nil)
 }
+
 func connectTicket(ctx context.Context, home, ticket string, f *Fallback) error {
 	parts := strings.Split(ticket, ".")
 	if len(parts) != 3 || !validRoute(parts[0]) || len(parts[2]) != 32 {
@@ -233,7 +237,7 @@ func connectTicket(ctx context.Context, home, ticket string, f *Fallback) error 
 	}
 	for {
 		if f != nil {
-			line, err := call("codex_handoff", f)
+			line, err := call("duet_handoff", f)
 			if err != nil {
 				return err
 			}
@@ -248,7 +252,7 @@ func connectTicket(ctx context.Context, home, ticket string, f *Fallback) error 
 			}
 			continue
 		}
-		line, e := call("codex_watch", WatchInput{Jobs: []string{parts[1]}, Wait: 30})
+		line, e := call("duet_watch", WatchInput{Jobs: []string{parts[1]}, Wait: 30})
 		if e != nil {
 			return e
 		}
@@ -260,7 +264,7 @@ func connectTicket(ctx context.Context, home, ticket string, f *Fallback) error 
 			return fmt.Errorf("invalid status")
 		}
 		if jobs.State(fields[1]).Terminal() {
-			s, e := call("codex_summary", Key{parts[1], parts[2]})
+			s, e := call("duet_summary", Key{parts[1], parts[2]})
 			if e != nil {
 				return e
 			}

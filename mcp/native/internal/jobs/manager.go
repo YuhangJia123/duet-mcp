@@ -11,14 +11,22 @@ import (
 	"sync"
 	"time"
 
-	"github.com/buerka/codex-mcp/internal/codex"
 	"github.com/buerka/codex-mcp/internal/config"
 	"github.com/buerka/codex-mcp/internal/proc"
+	"github.com/buerka/codex-mcp/internal/worker"
 )
+
+// ErrSlotBusy is returned by Request.AcquireSlot when the target provider pool
+// is at capacity and the job should remain queued without blocking other pools.
+var ErrSlotBusy = errors.New("slot busy")
 
 // Request is a validated job submission from a tool handler.
 type Request struct {
-	Mode             string
+	AcquireSlot      func() (*os.File, error) // called when the job actually starts
+	Runner           worker.Runner            // optional per-job runner override
+	Mode             string                   // "build" | "verify"
+	Scope            string                   // "coordinator" | "leaf"
+	DependsOn        []string                 // upstream job IDs that must succeed before start
 	GPU              []int
 	Prompt           string
 	Cwd              string
@@ -36,7 +44,25 @@ type Request struct {
 	Timeout          time.Duration
 	Unlimited        bool
 	Effort           string
-	Extra            []string
+	Managed          bool
+	Instructions     string
+	MCPServers       []worker.MCPServer
+	EnableHooks      bool
+}
+
+// Evicted describes one terminal job directory selected for retention pruning.
+type Evicted struct {
+	ID        string
+	Dir       string
+	ThreadID  string
+	Ephemeral bool
+}
+
+// LifecycleHooks observes job eviction and idle transitions for external
+// retention cleanup without coupling jobs to the Codex CLI.
+type LifecycleHooks struct {
+	OnEvict   func(Evicted) error
+	OnSettled func()
 }
 
 // Manager owns the job registry, queue, workers and artifact retention.
@@ -44,7 +70,8 @@ type Manager struct {
 	mu        sync.Mutex
 	cond      *sync.Cond
 	cfg       config.Config
-	runner    codex.Runner
+	runner    worker.Runner
+	hooks     LifecycleHooks
 	jobs      map[string]*job
 	order     []string
 	queue     []*job
@@ -58,7 +85,13 @@ type Manager struct {
 }
 
 // New prepares the jobs directory and starts the scheduler.
-func New(cfg config.Config, runner codex.Runner) (*Manager, error) {
+func New(cfg config.Config, runner worker.Runner) (*Manager, error) {
+	return NewWithHooks(cfg, runner, LifecycleHooks{})
+}
+
+// NewWithHooks prepares the jobs directory, runs initial retention pruning and
+// starts the scheduler with optional retention callbacks.
+func NewWithHooks(cfg config.Config, runner worker.Runner, hooks LifecycleHooks) (*Manager, error) {
 	if runner == nil {
 		return nil, fmt.Errorf("runner is required")
 	}
@@ -85,6 +118,7 @@ func New(cfg config.Config, runner codex.Runner) (*Manager, error) {
 	m := &Manager{
 		cfg:       cfg,
 		runner:    runner,
+		hooks:     hooks,
 		jobs:      make(map[string]*job),
 		cwdActive: make(map[string]int),
 		next:      next,
@@ -96,9 +130,7 @@ func New(cfg config.Config, runner codex.Runner) (*Manager, error) {
 	m.mu.Lock()
 	remove := m.pruneLocked()
 	m.mu.Unlock()
-	for _, path := range remove {
-		_ = os.RemoveAll(path)
-	}
+	m.evictDirs(remove)
 
 	go m.schedule()
 	return m, nil
@@ -130,9 +162,36 @@ func (m *Manager) Submit(req Request) (Snapshot, error) {
 
 	prefix := "cx"
 	if req.Mode != "" {
-		prefix = map[string]string{"开发": "dev", "审计": "audit", "实现": "impl", "调研": "research"}[req.Mode]
-		if prefix == "" {
-			return Snapshot{}, fmt.Errorf("invalid mode")
+		switch req.Mode {
+		case "build", "verify":
+			prefix = req.Mode
+		default:
+			return Snapshot{}, fmt.Errorf("invalid mode %q (expected build or verify)", req.Mode)
+		}
+		if req.Scope != "" && req.Scope != "coordinator" && req.Scope != "leaf" {
+			return Snapshot{}, fmt.Errorf("invalid scope %q (expected coordinator or leaf)", req.Scope)
+		}
+	}
+	var deps []string
+	if len(req.DependsOn) > 0 {
+		seen := make(map[string]struct{}, len(req.DependsOn))
+		for _, depID := range req.DependsOn {
+			depID = strings.TrimSpace(depID)
+			if depID == "" {
+				return Snapshot{}, fmt.Errorf("empty dependency id")
+			}
+			if _, dup := seen[depID]; dup {
+				continue
+			}
+			seen[depID] = struct{}{}
+			dep, ok := m.jobs[depID]
+			if !ok {
+				return Snapshot{}, fmt.Errorf("unknown dependency %s", depID)
+			}
+			if dep.state == Failed || dep.state == TimedOut || dep.state == Canceled {
+				return Snapshot{}, fmt.Errorf("upstream dependency %s already %s", depID, dep.state)
+			}
+			deps = append(deps, depID)
 		}
 	}
 	id := fmt.Sprintf("%s-%d", prefix, m.next)
@@ -148,8 +207,12 @@ func (m *Manager) Submit(req Request) (Snapshot, error) {
 		}
 	}
 
-	spec := codex.RunSpec{Mode: req.Mode, GPU: req.GPU,
-		Prompt: req.Prompt, Effort: req.Effort, Extra: req.Extra,
+	spec := worker.RunSpec{Mode: req.Mode, Scope: req.Scope, GPU: req.GPU,
+		Prompt: req.Prompt, Effort: req.Effort,
+		Managed:          req.Managed,
+		Instructions:     req.Instructions,
+		MCPServers:       req.MCPServers,
+		EnableHooks:      req.EnableHooks,
 		Cwd:              req.Cwd,
 		Sandbox:          req.Sandbox,
 		Network:          req.Network,
@@ -170,7 +233,10 @@ func (m *Manager) Submit(req Request) (Snapshot, error) {
 	}
 
 	j := &job{
-		id: id, uid: fmt.Sprintf("%x", [16]byte(randomUID())),
+		acquireSlot: req.AcquireSlot,
+		runner:      req.Runner,
+		dependsOn:   deps,
+		id:          id, uid: fmt.Sprintf("%x", [16]byte(randomUID())),
 		state: Queued, threadID: req.ThreadID,
 		spec:     spec,
 		timeout:  req.Timeout,
@@ -248,7 +314,8 @@ func (m *Manager) Cancel(id string, grace time.Duration) (Snapshot, error) {
 		m.removeQueuedLocked(j)
 		j.state = Canceled
 		j.finished = time.Now()
-		close(j.done)
+		j.complete()
+		m.cascadeCancelLocked()
 		snap := m.snapshotLocked(j)
 		m.cond.Broadcast()
 		m.mu.Unlock()
@@ -318,7 +385,7 @@ func (m *Manager) Shutdown(ctx context.Context) {
 		if !j.terminal() {
 			j.state = Canceled
 			j.finished = now
-			close(j.done)
+			j.complete()
 		}
 	}
 	m.queue = nil
@@ -337,54 +404,131 @@ func (m *Manager) Shutdown(ctx context.Context) {
 }
 
 func (m *Manager) schedule() {
+	var retryTimer *time.Timer
+	defer func() {
+		if retryTimer != nil {
+			retryTimer.Stop()
+		}
+	}()
 	for {
 		m.mu.Lock()
-		for !m.shutting && !m.canStartLocked() {
+		for !m.shutting {
+			j, slot, retry := m.tryStartLocked()
+			if j != nil {
+				if retryTimer != nil {
+					retryTimer.Stop()
+				}
+				j.slot = slot
+				j.state = Starting
+				j.started = time.Now()
+				m.active++
+				m.cwdActive[j.spec.Cwd]++
+				m.wg.Add(1)
+				m.mu.Unlock()
+				go m.run(j)
+				goto next
+			}
+			if retry {
+				if retryTimer == nil {
+					retryTimer = time.AfterFunc(100*time.Millisecond, func() {
+						m.cond.Broadcast()
+					})
+				} else {
+					retryTimer.Reset(100 * time.Millisecond)
+				}
+			}
 			m.cond.Wait()
 		}
-		if m.shutting {
-			m.mu.Unlock()
-			return
-		}
-		j := m.popStartableLocked()
-		if j == nil {
-			m.mu.Unlock()
+		m.mu.Unlock()
+		return
+	next:
+	}
+}
+
+func (m *Manager) tryStartLocked() (*job, *os.File, bool) {
+	if m.active >= m.cfg.MaxConcurrency {
+		return nil, nil, false
+	}
+	retry := false
+	for i := 0; i < len(m.queue); {
+		j := m.queue[i]
+		if !m.depsSatisfiedLocked(j) {
+			i++
 			continue
 		}
-		j.state = Starting
-		j.started = time.Now()
-		m.active++
-		m.cwdActive[j.spec.Cwd]++
-		m.wg.Add(1)
-		m.mu.Unlock()
-		go m.run(j)
+		if m.cwdActive[j.spec.Cwd] != 0 && !(j.spec.Mode != "" && j.spec.Sandbox == "read-only") {
+			i++
+			continue
+		}
+		var slot *os.File
+		if j.acquireSlot != nil {
+			var err error
+			slot, err = j.acquireSlot()
+			if err != nil {
+				if errors.Is(err, ErrSlotBusy) {
+					retry = true
+					i++
+					continue
+				}
+				m.queue = append(m.queue[:i], m.queue[i+1:]...)
+				j.state = Failed
+				j.errMsg = err.Error()
+				j.finished = time.Now()
+				j.complete()
+				m.cascadeCancelLocked()
+				continue
+			}
+		}
+		m.queue = append(m.queue[:i], m.queue[i+1:]...)
+		return j, slot, false
 	}
+	return nil, nil, retry
 }
 
-func (m *Manager) canStartLocked() bool {
-	if m.active >= m.cfg.MaxConcurrency {
-		return false
-	}
-	return m.startableIndexLocked() >= 0
-}
-
-func (m *Manager) startableIndexLocked() int {
-	for i, j := range m.queue {
-		if m.cwdActive[j.spec.Cwd] == 0 || (j.spec.Mode != "" && j.spec.Sandbox == "read-only") {
-			return i
+func (m *Manager) depsSatisfiedLocked(j *job) bool {
+	for _, depID := range j.dependsOn {
+		dep, ok := m.jobs[depID]
+		if !ok || dep.state != Succeeded {
+			return false
 		}
 	}
-	return -1
+	return true
 }
 
-func (m *Manager) popStartableLocked() *job {
-	i := m.startableIndexLocked()
-	if i < 0 {
-		return nil
+func (m *Manager) failedDepLocked(j *job) string {
+	for _, depID := range j.dependsOn {
+		dep, ok := m.jobs[depID]
+		if !ok {
+			return depID
+		}
+		if dep.state == Failed || dep.state == TimedOut || dep.state == Canceled {
+			return depID
+		}
 	}
-	j := m.queue[i]
-	m.queue = append(m.queue[:i], m.queue[i+1:]...)
-	return j
+	return ""
+}
+
+func (m *Manager) cascadeCancelLocked() {
+	for {
+		changed := false
+		for i := 0; i < len(m.queue); {
+			j := m.queue[i]
+			failedDep := m.failedDepLocked(j)
+			if failedDep == "" {
+				i++
+				continue
+			}
+			m.queue = append(m.queue[:i], m.queue[i+1:]...)
+			j.state = Canceled
+			j.failure = fmt.Sprintf("upstream %s failed", failedDep)
+			j.finished = time.Now()
+			j.complete()
+			changed = true
+		}
+		if !changed {
+			return
+		}
+	}
 }
 
 func (m *Manager) run(j *job) {
@@ -398,12 +542,14 @@ func (m *Manager) run(j *job) {
 		j.cancelReq = true
 		j.state = Canceled
 		j.finished = time.Now()
-		close(j.done)
+		j.releaseSlot()
+		j.complete()
 		m.active--
 		m.cwdActive[j.spec.Cwd]--
 		if m.cwdActive[j.spec.Cwd] == 0 {
 			delete(m.cwdActive, j.spec.Cwd)
 		}
+		m.cascadeCancelLocked()
 		m.cond.Broadcast()
 		m.mu.Unlock()
 		cancel()
@@ -415,7 +561,16 @@ func (m *Manager) run(j *job) {
 		j.timer = time.AfterFunc(time.Until(j.started.Add(j.timeout)), func() {
 			m.mu.Lock()
 			defer m.mu.Unlock()
-			if !j.terminal() && time.Since(j.started) >= j.timeout {
+			if !j.terminal() && !j.cancelReq && time.Since(j.started) >= j.timeout {
+				// Give coordinators a bounded chance to report partial results.
+				// The hook denies new tool calls. Leaf and default runs retain hard timeouts.
+				if j.spec.Scope == "coordinator" && !j.wrapping {
+					if err := os.WriteFile(filepath.Join(j.paths.Dir, "wrap-up"), nil, 0600); err == nil {
+						j.wrapping = true
+						j.timer.Reset(30 * time.Second)
+						return
+					}
+				}
 				j.timedOut = true
 				stop(context.DeadlineExceeded)
 			}
@@ -433,7 +588,11 @@ func (m *Manager) run(j *job) {
 		}
 	}()
 
-	res, runErr := m.runner.Run(ctx, j.spec, codex.Hooks{
+	runner := j.runner
+	if runner == nil {
+		runner = m.runner
+	}
+	res, runErr := runner.Run(ctx, j.spec, worker.Hooks{
 		OnStart: func(p *proc.Process) { m.setHandle(j, p) },
 	})
 	ctxErr := context.Cause(ctx)
@@ -504,7 +663,7 @@ func (m *Manager) beginTerminate(j *job, p *proc.Process, grace time.Duration) {
 	}()
 }
 
-func (m *Manager) finish(j *job, res codex.RunResult, runErr error, ctxErr error) {
+func (m *Manager) finish(j *job, res worker.RunResult, runErr error, ctxErr error) {
 	m.mu.Lock()
 	if j.terminal() {
 		m.mu.Unlock()
@@ -521,7 +680,7 @@ func (m *Manager) finish(j *job, res codex.RunResult, runErr error, ctxErr error
 	j.events = res.Events
 	j.failure = res.Failure
 
-	timedOut := j.timedOut || (errors.Is(ctxErr, context.DeadlineExceeded) && (res.ExitCode != 0 || runErr != nil))
+	timedOut := j.timedOut || j.wrapping && !j.cancelReq && !m.shutting || (errors.Is(ctxErr, context.DeadlineExceeded) && (res.ExitCode != 0 || runErr != nil))
 	switch {
 	case timedOut:
 		j.state = TimedOut
@@ -545,26 +704,39 @@ func (m *Manager) finish(j *job, res codex.RunResult, runErr error, ctxErr error
 
 	j.finished = time.Now()
 	j.handle = nil
+	j.releaseSlot()
 	m.active--
 	m.cwdActive[j.spec.Cwd]--
 	if m.cwdActive[j.spec.Cwd] == 0 {
 		delete(m.cwdActive, j.spec.Cwd)
 	}
+	if j.state != Succeeded {
+		m.cascadeCancelLocked()
+	}
 	m.cond.Broadcast()
 	remove := m.pruneLocked()
+	idle := m.active == 0 && len(m.queue) == 0
 	m.mu.Unlock()
 
-	for _, path := range remove {
-		_ = os.RemoveAll(path)
-	}
+	m.evictDirs(remove)
 	// Close done only after retention cleanup so a completed result never
 	// races with removal of the artifact it just produced.
-	close(j.done)
+	j.complete()
+	if idle && m.hooks.OnSettled != nil {
+		m.hooks.OnSettled()
+	}
 }
 
 func (m *Manager) snapshotLocked(j *job) Snapshot {
+	var deps []string
+	if len(j.dependsOn) > 0 {
+		deps = append([]string(nil), j.dependsOn...)
+	}
 	s := Snapshot{
-		ID: j.id, UID: j.uid, Sent: j.sent,
+		ID: j.id, UID: j.uid,
+		Mode: j.spec.Mode, Scope: j.spec.Scope,
+		DependsOn:       deps,
+		Sent:            j.sent,
 		State:           j.state,
 		Cwd:             j.spec.Cwd,
 		Sandbox:         j.spec.Sandbox,
@@ -616,7 +788,7 @@ func (m *Manager) removeJobLocked(id string) {
 
 // pruneLocked applies the retention limit to the jobs directory. Active jobs
 // are never removed, even if that leaves more than the configured count.
-func (m *Manager) pruneLocked() []string {
+func (m *Manager) pruneLocked() []Evicted {
 	entries, err := os.ReadDir(m.cfg.JobsDir)
 	if err != nil {
 		return nil
@@ -638,29 +810,80 @@ func (m *Manager) pruneLocked() []string {
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].n < items[j].n })
 
-	var remove []string
+	var remove []Evicted
 	for len(items) > m.cfg.Retention {
 		it := items[0]
 		items = items[1:]
+		ev := Evicted{
+			ID:  it.id,
+			Dir: filepath.Join(m.cfg.JobsDir, it.id),
+		}
 		j, exists := m.jobs[it.id]
 		if exists && !j.terminal() {
 			continue
 		}
 		if exists {
+			ev.ThreadID = j.threadID
+			if ev.ThreadID == "" {
+				ev.ThreadID = j.spec.ThreadID
+			}
+			ev.Ephemeral = j.spec.Ephemeral
 			m.removeJobLocked(it.id)
 		}
-		remove = append(remove, filepath.Join(m.cfg.JobsDir, it.id))
+		remove = append(remove, ev)
 	}
 	return remove
+}
+
+func (m *Manager) evictDirs(evicted []Evicted) {
+	for _, ev := range evicted {
+		if ev.ThreadID == "" && !ev.Ephemeral {
+			ev.ThreadID = ReadThreadID(filepath.Join(ev.Dir, "events.jsonl"))
+		}
+		if m.hooks.OnEvict != nil {
+			if err := m.hooks.OnEvict(ev); err != nil {
+				// Fail closed: keep the job directory until its released thread
+				// reference is durably registered.
+				continue
+			}
+		}
+		_ = os.RemoveAll(ev.Dir)
+	}
 }
 
 func (m *Manager) prune() {
 	m.mu.Lock()
 	remove := m.pruneLocked()
+	idle := m.active == 0 && len(m.queue) == 0
 	m.mu.Unlock()
-	for _, path := range remove {
-		_ = os.RemoveAll(path)
+	m.evictDirs(remove)
+	if idle && m.hooks.OnSettled != nil {
+		m.hooks.OnSettled()
 	}
+}
+
+// ReferencedThreads returns all thread IDs currently referenced by in-memory
+// jobs, including queued resumptions that have not yet written events.jsonl.
+func (m *Manager) ReferencedThreads() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	seen := make(map[string]struct{})
+	var out []string
+	add := func(id string) {
+		if id == "" {
+			return
+		}
+		if _, ok := seen[id]; ok {
+			return
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	for _, j := range m.jobs {
+		add(j.threadID)
+		add(j.spec.ThreadID)
+	}
+	return out
 }
 
 // Activity includes queued work so admission cannot overbook a shared pool.

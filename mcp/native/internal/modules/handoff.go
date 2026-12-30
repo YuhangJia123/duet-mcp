@@ -22,7 +22,7 @@ type checkpoint struct {
 	Phase    string              `json:"phase"`
 }
 
-var ticketPattern = regexp.MustCompile(`^(?:(?:direct|review)\.cx|(?:codex|antigravity)\.(?:dev|audit))-[1-9][0-9]*\.[0-9a-f]{32}$`)
+var ticketPattern = regexp.MustCompile(`^(?:(?:direct|review)\.cx|(?:codex|antigravity)\.(?:build|verify))-[1-9][0-9]*\.[0-9a-f]{32}$`)
 var childPattern = regexp.MustCompile("^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$")
 
 func digest(cwd string, extra []string) (string, error) {
@@ -74,7 +74,7 @@ func handoff(home, cwd string, args []string, in io.Reader, out io.Writer) error
 	if len(args) < 2 || !ticketPattern.MatchString(args[1]) {
 		return errors.New("usage: duet handoff checkpoint TICKET CHILD --paused | status TICKET | verify TICKET | finish TICKET CHILD")
 	}
-	dir := filepath.Join(home, "state-go", "handoff")
+	dir := filepath.Join(home, "state", "handoff")
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return e
 	}

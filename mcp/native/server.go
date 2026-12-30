@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,11 +12,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/buerka/codex-mcp/internal/codex"
 	"github.com/buerka/codex-mcp/internal/config"
 	"github.com/buerka/codex-mcp/internal/jobs"
 	"github.com/buerka/codex-mcp/internal/output"
 	"github.com/buerka/codex-mcp/internal/policy"
+	"github.com/buerka/codex-mcp/internal/session"
+	"github.com/buerka/codex-mcp/internal/worker"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -26,12 +28,39 @@ type App struct {
 	route    string
 	home     string
 	cfg      config.Config
+	duetCfg  DuetConfig
 	mgr      *jobs.Manager
 	policy   *policy.Policy
+	backend  worker.Backend
+	backends map[string]worker.Backend
 }
 
 func newApp(cfg config.Config, mgr *jobs.Manager, pol *policy.Policy) *App {
 	return &App{cfg: cfg, mgr: mgr, policy: pol}
+}
+
+func (a *App) providerFor(scope, mode string) (string, ProviderConfig, worker.Backend) {
+	if a.duetCfg.DefaultProvider == "" {
+		return "", ProviderConfig{}, a.backend
+	}
+	var keys []string
+	if scope != "" && mode != "" {
+		keys = append(keys, scope+":"+mode)
+	}
+	if scope != "" {
+		keys = append(keys, scope)
+	}
+	if mode != "" {
+		keys = append(keys, mode)
+	}
+	if a.route != "" && a.route != "child" {
+		keys = append(keys, a.route)
+	}
+	name, prov := a.duetCfg.resolveProvider(keys...)
+	if b, ok := a.backends[name]; ok {
+		return name, prov, b
+	}
+	return name, prov, a.backend
 }
 
 // Text wraps a plain-text payload as the only tool content. Every response
@@ -44,20 +73,22 @@ func ToolError(err error) (*mcp.CallToolResult, any, error) {
 	return nil, nil, fmt.Errorf("%s", output.Redact(err.Error()))
 }
 
-// RunIn starts a new Codex run or resumes an existing thread.
+// RunIn starts a new worker run or resumes an existing session.
 type RunIn struct {
 	mode         string
-	Prompt       string   `json:"prompt" jsonschema:"task for Codex (required)"`
+	scope        string
+	Prompt       string   `json:"prompt" jsonschema:"task prompt (required)"`
 	Cwd          string   `json:"cwd,omitempty" jsonschema:"working directory (default: server cwd or root)"`
-	ThreadID     string   `json:"thread_id,omitempty" jsonschema:"resume this Codex thread id"`
+	DependsOn    []string `json:"depends_on,omitempty" jsonschema:"upstream job IDs that must succeed before start"`
+	ThreadID     string   `json:"thread_id,omitempty" jsonschema:"resume this session thread id"`
 	Model        string   `json:"model,omitempty" jsonschema:"model override"`
 	Sandbox      string   `json:"sandbox,omitempty" jsonschema:"read-only, workspace-write (default) or danger-full-access (env-gated)"`
-	Profile      string   `json:"profile,omitempty" jsonschema:"Codex config profile (new runs only)"`
+	Profile      string   `json:"profile,omitempty" jsonschema:"backend config profile (new runs only)"`
 	Network      *bool    `json:"network,omitempty" jsonschema:"workspace network access (default true)"`
 	TimeoutSec   *int64   `json:"timeout_sec,omitempty" jsonschema:"omit for default 1800 seconds or explicitly use 0 for unlimited"`
 	GPUIds       []int    `json:"gpu_ids,omitempty"`
 	Effort       string   `json:"reasoning_effort,omitempty"`
-	Ephemeral    bool     `json:"ephemeral,omitempty" jsonschema:"do not persist the Codex session"`
+	Ephemeral    bool     `json:"ephemeral,omitempty" jsonschema:"do not persist the worker session"`
 	Images       []string `json:"images,omitempty" jsonschema:"image files to attach"`
 	AddDirs      []string `json:"add_dirs,omitempty" jsonschema:"extra writable directories"`
 	OutputSchema string   `json:"output_schema,omitempty" jsonschema:"JSON Schema for the final response"`
@@ -145,7 +176,11 @@ func (a *App) Run(ctx context.Context, req *mcp.CallToolRequest, in RunIn) (*mcp
 		return ToolError(fmt.Errorf("invalid reasoning_effort"))
 	}
 	in.Cwd = cwd
-	extra, err := a.workerFlags(&in)
+	provName, provCfg, provBackend := a.providerFor(in.scope, in.mode)
+	if in.Model == "" && provCfg.Model != "" {
+		in.Model = provCfg.Model
+	}
+	managed, err := a.workerConfig(&in)
 	if err != nil {
 		return ToolError(err)
 	}
@@ -165,8 +200,44 @@ func (a *App) Run(ctx context.Context, req *mcp.CallToolRequest, in RunIn) (*mcp
 		network = *in.Network
 	}
 
-	snap, err := a.mgr.Submit(jobs.Request{Mode: in.mode, GPU: in.GPUIds,
-		Prompt: in.Prompt, Effort: in.Effort, Unlimited: timeout == 0, Extra: extra,
+	var acquireSlot func() (*os.File, error)
+	if (a.unified() || a.route == "child") && a.home != "" && provName != "" {
+		limit := provCfg.MaxConcurrency
+		if limit <= 0 {
+			limit = 4
+		}
+		home := a.home
+		pool := provName
+		acquireSlot = func() (*os.File, error) {
+			f, err := session.Reserve(home, pool, limit)
+			if errors.Is(err, session.ErrBusy) {
+				return nil, jobs.ErrSlotBusy
+			}
+			return f, err
+		}
+	}
+	var jobRunner worker.Runner
+	if provBackend != nil && len(a.backends) > 0 {
+		if a.unified() && in.scope == "coordinator" {
+			jobRunner = &coordinator{base: provBackend, a: a}
+		} else {
+			jobRunner = provBackend
+		}
+	}
+	snap, err := a.mgr.Submit(jobs.Request{
+		AcquireSlot:      acquireSlot,
+		Runner:           jobRunner,
+		Mode:             in.mode,
+		Scope:            in.scope,
+		DependsOn:        in.DependsOn,
+		GPU:              in.GPUIds,
+		Prompt:           in.Prompt,
+		Effort:           in.Effort,
+		Unlimited:        timeout == 0,
+		Managed:          managed.managed,
+		Instructions:     managed.instructions,
+		MCPServers:       managed.mcpServers,
+		EnableHooks:      managed.enableHooks,
 		Cwd:              cwd,
 		Sandbox:          sandbox,
 		Network:          network,
@@ -189,6 +260,12 @@ func (a *App) Run(ctx context.Context, req *mcp.CallToolRequest, in RunIn) (*mcp
 		a.recovery.remember(a.mgr, snap, in)
 	}
 	line := fmt.Sprintf("job=%s queued sandbox=%s", snap.ID, snap.Sandbox)
+	if snap.Scope != "" {
+		line += " scope=" + snap.Scope
+	}
+	if len(snap.DependsOn) > 0 {
+		line += " after=" + strings.Join(snap.DependsOn, ",")
+	}
 	if snap.Sandbox == policy.SandboxWorkspaceWrite {
 		line += fmt.Sprintf(" network=%s", onOff(network))
 	}
@@ -201,7 +278,7 @@ func (a *App) Run(ctx context.Context, req *mcp.CallToolRequest, in RunIn) (*mcp
 
 // StatusIn asks for a job's one-line status.
 type StatusIn struct {
-	Job     string `json:"job" jsonschema:"job id from codex_run"`
+	Job     string `json:"job" jsonschema:"job id from duet_run"`
 	WaitSec int    `json:"wait_sec,omitempty" jsonschema:"wait up to 30 seconds for completion"`
 }
 
@@ -220,7 +297,7 @@ func (a *App) Status(ctx context.Context, req *mcp.CallToolRequest, in StatusIn)
 
 // ResultIn asks for a job's final answer.
 type ResultIn struct {
-	Job      string `json:"job" jsonschema:"job id from codex_run"`
+	Job      string `json:"job" jsonschema:"job id from duet_run"`
 	WaitSec  int    `json:"wait_sec,omitempty" jsonschema:"wait up to 120 seconds for completion"`
 	Offset   int    `json:"offset,omitempty" jsonschema:"byte offset for the next text page"`
 	MaxBytes int    `json:"max_bytes,omitempty" jsonschema:"page size in bytes (default 32768, max 262144)"`
@@ -240,7 +317,7 @@ func (a *App) Result(ctx context.Context, req *mcp.CallToolRequest, in ResultIn)
 		return ToolError(fmt.Errorf("no job %s", in.Job))
 	}
 	if !snap.Terminal() {
-		return Text(statusLine(snap) + "\njob is still running; call codex_result again with wait_sec")
+		return Text(statusLine(snap) + "\njob is still running; call duet_result again with wait_sec")
 	}
 	text, err := a.renderResult(snap, in.Offset, in.MaxBytes)
 	if err != nil {
@@ -301,7 +378,7 @@ func (a *App) Output(ctx context.Context, req *mcp.CallToolRequest, in OutputIn)
 		if !strings.HasSuffix(text, "\n") {
 			text += "\n"
 		}
-		text += fmt.Sprintf("...[%d more bytes; continue with codex_output id=%s:%s offset=%d]...\n",
+		text += fmt.Sprintf("...[%d more bytes; continue with duet_output id=%s:%s offset=%d]...\n",
 			total-int64(in.Offset+len(body)), jobID, kind, in.Offset+len(body))
 	}
 	return Text(text)
@@ -309,7 +386,7 @@ func (a *App) Output(ctx context.Context, req *mcp.CallToolRequest, in OutputIn)
 
 // CancelIn stops a job.
 type CancelIn struct {
-	Job      string `json:"job" jsonschema:"job id from codex_run"`
+	Job      string `json:"job" jsonschema:"job id from duet_run"`
 	GraceSec int    `json:"grace_sec,omitempty" jsonschema:"seconds between SIGTERM and SIGKILL (default 5, max 30)"`
 }
 
@@ -392,13 +469,13 @@ func (a *App) renderResult(s jobs.Snapshot, offset, maxBytes int) (string, error
 			}
 			sb.WriteString(output.Redact(string(b)))
 		case size <= int64(max):
-			fmt.Fprintf(&sb, "JSON output is %d bytes and fits in one page; call codex_result job=%s without offset", size, s.ID)
+			fmt.Fprintf(&sb, "JSON output is %d bytes and fits in one page; call duet_result job=%s without offset", size, s.ID)
 		default:
 			page := max
 			if page > 64*1024 {
 				page = 64 * 1024
 			}
-			fmt.Fprintf(&sb, "JSON output is %d bytes, over the %d-byte inline limit; fetch it in order with codex_output id=%s:final offset=0 length=%d (raw byte pages)",
+			fmt.Fprintf(&sb, "JSON output is %d bytes, over the %d-byte inline limit; fetch it in order with duet_output id=%s:final offset=0 length=%d (raw byte pages)",
 				size, max, s.ID, page)
 		}
 	} else {
@@ -419,7 +496,7 @@ func (a *App) renderResult(s jobs.Snapshot, offset, maxBytes int) (string, error
 				if !strings.HasSuffix(sb.String(), "\n") {
 					sb.WriteString("\n")
 				}
-				fmt.Fprintf(&sb, "...[%d more bytes; continue with codex_result job=%s offset=%d]...\n",
+				fmt.Fprintf(&sb, "...[%d more bytes; continue with duet_result job=%s offset=%d]...\n",
 					size-int64(offset+len(body)), s.ID, offset+len(body))
 			}
 		}
@@ -481,6 +558,12 @@ func resultHeader(s jobs.Snapshot, offset int) string {
 
 func statusLine(s jobs.Snapshot) string {
 	parts := []string{"job=" + s.ID, string(s.State), "uid=" + s.UID, remaining(s)}
+	if s.Scope != "" {
+		parts = append(parts, "scope="+s.Scope)
+	}
+	if s.State == jobs.Queued && len(s.DependsOn) > 0 {
+		parts = append(parts, "after="+strings.Join(s.DependsOn, ","))
+	}
 	if s.State == jobs.Succeeded || s.State == jobs.Failed {
 		parts = append(parts, fmt.Sprintf("exit=%d", s.ExitCode))
 	}
@@ -494,7 +577,7 @@ func statusLine(s jobs.Snapshot) string {
 	if s.State == jobs.TimedOut {
 		parts = append(parts, "timeout="+formatDuration(s.Timeout))
 	}
-	if s.State == jobs.Failed || s.State == jobs.TimedOut {
+	if s.State == jobs.Failed || s.State == jobs.TimedOut || (s.State == jobs.Canceled && s.Failure != "") {
 		reason := s.Failure
 		if reason == "" {
 			reason = s.Err
@@ -587,7 +670,7 @@ func humanBytes(n int64) string {
 	return strconv.FormatInt(n, 10) + "B"
 }
 
-func usageString(u *codex.Usage) string {
+func usageString(u *worker.Usage) string {
 	return humanCount(u.InputTokens) + "/" + humanCount(u.OutputTokens)
 }
 

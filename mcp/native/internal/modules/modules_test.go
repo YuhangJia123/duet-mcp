@@ -208,7 +208,7 @@ func TestCheckpoint(t *testing.T) {
 
 func TestDisabledModules(t *testing.T) {
 	home := t.TempDir()
-	write(t, home, "modules.json", `{"modules":[]}`)
+	write(t, home, "duet.json", `{"modules":[]}`)
 	if Run([]string{"cc-switch"}, home) == nil {
 		t.Fatal("disabled module ran")
 	}

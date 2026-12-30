@@ -26,3 +26,4 @@ func socketDir() (string, error) {
 	}
 	return dir, nil
 }
+func lockBusy(err error) bool { return err == syscall.EWOULDBLOCK }

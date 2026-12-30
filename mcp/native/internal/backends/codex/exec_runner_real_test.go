@@ -8,13 +8,15 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/buerka/codex-mcp/internal/worker"
 )
 
 // TestRealCodexResumeArgs is a local smoke test for the resume argv shape. It
 // skips by default and never consumes model quota: an unknown thread id fails
 // before a turn starts. Run with:
 //
-//	CODEX_MCP_REAL_SMOKE=1 CODEX_BIN=/opt/homebrew/bin/codex go test ./internal/codex -run TestRealCodexResumeArgs -v
+//	CODEX_MCP_REAL_SMOKE=1 CODEX_BIN=/opt/homebrew/bin/codex go test ./internal/backends/codex -run TestRealCodexResumeArgs -v
 func TestRealCodexResumeArgs(t *testing.T) {
 	if os.Getenv("CODEX_MCP_REAL_SMOKE") != "1" {
 		t.Skip("set CODEX_MCP_REAL_SMOKE=1 to run the real Codex CLI")
@@ -38,7 +40,7 @@ func TestRealCodexResumeArgs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	spec := RunSpec{
+	spec := worker.RunSpec{
 		Prompt:           "hi",
 		Cwd:              dir,
 		Sandbox:          "workspace-write",
@@ -54,7 +56,7 @@ func TestRealCodexResumeArgs(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	res, err := (&ExecRunner{Bin: bin}).Run(ctx, spec, Hooks{})
+	res, err := (&ExecRunner{Bin: bin}).Run(ctx, spec, worker.Hooks{})
 	if err != nil {
 		t.Fatalf("runner: %v", err)
 	}

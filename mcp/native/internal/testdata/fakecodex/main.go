@@ -2,15 +2,21 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "app-server" {
+		runFakeAppServer()
+		return
+	}
 	if len(os.Args) == 1 && os.Getenv("FAKE_BRIDGE") != "" {
 		var q map[string]any
 		if json.NewDecoder(os.Stdin).Decode(&q) != nil {
@@ -61,7 +67,10 @@ func main() {
 	}
 
 	finalPath := findArg(os.Args, "-o", "--output-last-message")
-	const threadID = "0199f3c2-0000-7000-8000-000000000001"
+	threadID := os.Getenv("FAKE_CODEX_THREAD_ID")
+	if threadID == "" {
+		threadID = "0199f3c2-0000-7000-8000-000000000001"
+	}
 
 	writeEvent(map[string]any{"type": "thread.started", "thread_id": threadID})
 	writeEvent(map[string]any{"type": "turn.started"})
@@ -147,4 +156,76 @@ func findArg(args []string, names ...string) string {
 		}
 	}
 	return ""
+}
+
+func runFakeAppServer() {
+	home := os.Getenv("CODEX_HOME")
+	if home == "" {
+		home, _ = os.Getwd()
+	}
+	metaPath := filepath.Join(home, "fake-threads.json")
+	loadThreads := func() map[string]map[string]any {
+		raw, err := os.ReadFile(metaPath)
+		if err != nil {
+			return map[string]map[string]any{}
+		}
+		var out map[string]map[string]any
+		if json.Unmarshal(raw, &out) != nil || out == nil {
+			return map[string]map[string]any{}
+		}
+		return out
+	}
+	saveThreads := func(m map[string]map[string]any) {
+		raw, _ := json.Marshal(m)
+		_ = os.WriteFile(metaPath, raw, 0600)
+	}
+	sc := bufio.NewScanner(os.Stdin)
+	sc.Buffer(make([]byte, 64*1024), 4<<20)
+	enc := json.NewEncoder(os.Stdout)
+	for sc.Scan() {
+		var req struct {
+			ID     int            `json:"id"`
+			Method string         `json:"method"`
+			Params map[string]any `json:"params"`
+		}
+		if json.Unmarshal(sc.Bytes(), &req) != nil {
+			continue
+		}
+		switch req.Method {
+		case "initialize":
+			_ = enc.Encode(map[string]any{
+				"id":     req.ID,
+				"result": map[string]any{"codexHome": home},
+			})
+		case "thread/read":
+			tid, _ := req.Params["threadId"].(string)
+			threads := loadThreads()
+			th, ok := threads[tid]
+			if !ok {
+				_ = enc.Encode(map[string]any{"id": req.ID, "error": map[string]any{"code": -32000, "message": "thread not found"}})
+				continue
+			}
+			_ = enc.Encode(map[string]any{"id": req.ID, "result": map[string]any{"thread": th}})
+		case "thread/list":
+			threads := loadThreads()
+			var data []map[string]any
+			for _, th := range threads {
+				data = append(data, th)
+			}
+			_ = enc.Encode(map[string]any{"id": req.ID, "result": map[string]any{"data": data, "nextCursor": ""}})
+		case "thread/delete":
+			tid, _ := req.Params["threadId"].(string)
+			threads := loadThreads()
+			if th, ok := threads[tid]; ok {
+				if p, _ := th["path"].(string); p != "" {
+					_ = os.Remove(p)
+				}
+				delete(threads, tid)
+				saveThreads(threads)
+			}
+			_ = enc.Encode(map[string]any{"id": req.ID, "result": map[string]any{}})
+		default:
+			_ = enc.Encode(map[string]any{"id": req.ID, "error": map[string]any{"code": -32601, "message": "method not found"}})
+		}
+	}
 }

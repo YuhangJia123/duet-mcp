@@ -1,0 +1,1 @@
+使用 duet 的 duet_run / duet_watch / duet_summary 等工具。监听用 exec_command，保留命令会话。只有确认服务故障且宿主授权后，才可临时使用 duet_ 开头的内置子代理。

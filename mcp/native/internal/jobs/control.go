@@ -15,7 +15,7 @@ func (m *Manager) Control(id, uid string, add int64, message string) (Snapshot, 
 	defer m.mu.Unlock()
 	j := m.jobs[id]
 	if j == nil || uid != j.uid || j.state != Running || j.cancelReq || j.timedOut || (j.timeout > 0 && time.Since(j.started) >= j.timeout) {
-		return Snapshot{}, fmt.Errorf("verify running job and uid with codex_watch")
+		return Snapshot{}, fmt.Errorf("verify running job and uid with duet_watch")
 	}
 	if message != "" {
 		dir := j.paths.Dir

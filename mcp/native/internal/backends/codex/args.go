@@ -3,11 +3,75 @@ package codex
 import (
 	"encoding/json"
 	"fmt"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/buerka/codex-mcp/internal/worker"
 )
 
-// BuildArgs adapts a RunSpec to `codex exec` arguments. New sessions and
+func quoteJSON(v any) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+// BuildManagedFlags translates CLI-agnostic RunSpec policy fields (isolation,
+// instructions, mounted MCP servers, lifecycle hooks and reasoning effort)
+// into deterministic Codex `-c` overrides.
+func BuildManagedFlags(spec worker.RunSpec, hookBin string) []string {
+	var flags []string
+	if spec.Managed {
+		flags = append(flags,
+			"-c", "features.multi_agent=false",
+			"-c", "features.plugins=false",
+			"-c", "mcp_servers={}",
+		)
+	}
+	for _, srv := range spec.MCPServers {
+		prefix := "mcp_servers." + srv.Name + "."
+		flags = append(flags, "-c", prefix+"command="+quoteJSON(srv.Command))
+		if len(srv.Args) > 0 {
+			flags = append(flags, "-c", prefix+"args="+quoteJSON(srv.Args))
+		}
+		if srv.Enabled {
+			flags = append(flags, "-c", prefix+"enabled=true")
+		}
+		if srv.ToolTimeoutSec > 0 {
+			flags = append(flags, "-c", fmt.Sprintf("%stool_timeout_sec=%d", prefix, srv.ToolTimeoutSec))
+		}
+		if len(srv.Env) > 0 {
+			keys := make([]string, 0, len(srv.Env))
+			for k := range srv.Env {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				flags = append(flags, "-c", prefix+"env."+k+"="+quoteJSON(srv.Env[k]))
+			}
+		}
+	}
+	if spec.Instructions != "" {
+		flags = append(flags, "-c", "developer_instructions="+quoteJSON(spec.Instructions))
+	}
+	if spec.EnableHooks && hookBin != "" {
+		command := "'" + strings.ReplaceAll(hookBin, "'", "'\\''") + "' hook"
+		if runtime.GOOS == "windows" {
+			command = `"` + hookBin + `" hook`
+		}
+		for _, name := range []string{"PreToolUse", "PostToolUse", "Stop"} {
+			flags = append(flags, "-c", "hooks."+name+"=[{hooks=[{type=\"command\",command="+quoteJSON(command)+",timeout=3}]}]")
+		}
+	}
+	if spec.Effort != "" {
+		flags = append(flags, "-c", "model_reasoning_effort="+strconv.Quote(spec.Effort))
+	}
+	return flags
+}
+
+// BuildArgs adapts a worker.RunSpec to `codex exec` arguments. New sessions and
 // resumptions accept different flag sets, so they are constructed separately.
-func BuildArgs(spec RunSpec) []string {
+func BuildArgs(spec worker.RunSpec) []string {
 	if spec.ThreadID != "" {
 		return resumeArgs(spec)
 	}
@@ -53,7 +117,7 @@ func BuildArgs(spec RunSpec) []string {
 	return append(args, "-")
 }
 
-func resumeArgs(spec RunSpec) []string {
+func resumeArgs(spec worker.RunSpec) []string {
 	args := []string{"exec", "--json", "--color", "never", "-o", spec.FinalPath}
 	if spec.IgnoreUserConfig {
 		args = append(args, "--ignore-user-config")

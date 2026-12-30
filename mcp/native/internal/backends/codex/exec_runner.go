@@ -5,26 +5,27 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/buerka/codex-mcp/internal/modules"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/buerka/codex-mcp/internal/modules"
 	"github.com/buerka/codex-mcp/internal/proc"
+	"github.com/buerka/codex-mcp/internal/worker"
 )
 
-// ExecRunner runs the real Codex CLI.
+// ExecRunner runs the real Codex CLI for one configured provider (binary + isolated home).
 type ExecRunner struct {
-	Bin string
+	Bin  string
+	Home string
 }
 
 // Run executes Codex with the prompt on stdin, copying JSONL events and stderr
 // to the job directory while keeping only metadata in memory.
-func (r *ExecRunner) Run(ctx context.Context, spec RunSpec, hooks Hooks) (RunResult, error) {
-	var res RunResult
+func (r *ExecRunner) Run(ctx context.Context, spec worker.RunSpec, hooks worker.Hooks) (worker.RunResult, error) {
+	var res worker.RunResult
 	if r.Bin == "" {
 		return res, fmt.Errorf("codex binary is not configured")
 	}
@@ -35,7 +36,7 @@ func (r *ExecRunner) Run(ctx context.Context, spec RunSpec, hooks Hooks) (RunRes
 		return res, err
 	}
 
-	if len(spec.Extra) > 0 {
+	if spec.Managed {
 		lease, err := modules.Lease(spec.Cwd, false)
 		if err != nil {
 			return res, err
@@ -60,13 +61,14 @@ func (r *ExecRunner) Run(ctx context.Context, spec RunSpec, hooks Hooks) (RunRes
 		return res, fmt.Errorf("create stdout pipe: %w", err)
 	}
 
-	args := append([]string{}, spec.Extra...)
-	if spec.Effort != "" {
-		args = append(args, "-c", "model_reasoning_effort="+strconv.Quote(spec.Effort))
+	var hookBin string
+	if spec.EnableHooks {
+		hookBin, _ = os.Executable()
 	}
-	cmd := exec.Command(r.Bin, append(args, BuildArgs(spec)...)...)
+	args := append(BuildManagedFlags(spec, hookBin), BuildArgs(spec)...)
+	cmd := exec.Command(r.Bin, args...)
 	cmd.Dir = spec.Cwd
-	if len(spec.Extra) > 0 {
+	if spec.Managed {
 		dir := filepath.Dir(spec.FinalPath)
 		scratch := filepath.Join(dir, "scratch")
 		if err := os.MkdirAll(scratch, 0700); err != nil {
@@ -77,6 +79,9 @@ func (r *ExecRunner) Run(ctx context.Context, spec RunSpec, hooks Hooks) (RunRes
 			return res, err
 		}
 		cmd.Env = append(os.Environ(), "DUET_JOB_DIR="+dir, "DUET_TEST_DIR="+scratch)
+		if r.Home != "" {
+			cmd.Env = append(cmd.Env, "CODEX_HOME="+r.Home)
+		}
 	}
 	cmd.Stdin = strings.NewReader(spec.Prompt)
 	cmd.Stdout = stdoutW

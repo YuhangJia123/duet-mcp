@@ -4,15 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/buerka/codex-mcp/internal/jobs"
 	"github.com/buerka/codex-mcp/internal/modules"
+	"github.com/buerka/codex-mcp/internal/worker"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -77,7 +76,11 @@ func (a *App) recovered(ctx context.Context, t *transfer) bool {
 	if time.Since(p.at) >= time.Minute {
 		ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
 		defer cancel()
-		p.ok = probeCLI(ctx, a.home, model, a.cfg.IgnoreUserConfig)
+		_, _, backend := a.providerFor(t.original.scope, t.original.mode)
+		p.ok = backend != nil && backend.Probe(ctx, worker.ProbeSpec{
+			Model:            model,
+			IgnoreUserConfig: a.cfg.IgnoreUserConfig,
+		})
 		p.at = time.Now()
 	}
 	if p.ok || p.at.After(t.observed) {
@@ -94,10 +97,7 @@ func (a *App) Handoff(ctx context.Context, _ *mcp.CallToolRequest, q Fallback) (
 	return Text(line)
 }
 func (a *App) advance(ctx context.Context, q Fallback) (string, error) {
-	var info struct{ Modules []string }
-	if e := readJSON(filepath.Join(a.home, "modules.json"), &info); e != nil && !os.IsNotExist(e) {
-		return "", e
-	} else if e == nil && !slices.Contains(info.Modules, "handoff") {
+	if !a.duetCfg.moduleEnabled("handoff") {
 		return "", fmt.Errorf("handoff disabled")
 	}
 	if !modules.ValidHandoff(q.Ticket, q.Child) || !strings.HasPrefix(q.Ticket, a.route+".") || (!a.unified() && a.route != "direct" && a.route != "review") {

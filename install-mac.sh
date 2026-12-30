@@ -13,24 +13,28 @@ C="$G/mcp_config.json"
 S="$G/skills/duet"
 bin="$PWD/build/go/duet-darwin-$arch"
 test -x "$bin"
-test -f "$D/host.json"
-test -f "$D/policies.json"
+test -f "$D/duet.json"
 test "$(readlink "$HOME/.local/bin/duet")" = "$D/duet"
 "$bin" doctor
 B=$(mktemp -d "$HOME/.local/share/duet-backups/go.XXXXXXXX")
 echo "backup=$B"
 cp -p "$C" "$B/mcp_config.json"
-cp -p "$D/duet" "$D/modules.json" "$B/"
-cp -R "$S" "$B/skill"
+cp -p "$D/duet" "$D/duet.json" "$B/"
+if [ -d "$S" ]; then cp -R "$S" "$B/skill"; fi
 N="$HOME/.codex/skills/duet"
-cp -R "$N" "$B/codex"
+if [ -d "$N" ]; then cp -R "$N" "$B/codex"; fi
 jq -e --arg bin "$D/duet" '
 [.mcpServers["sol-worker","astra-worker","duet"] | select(.!=null)] |
 (length>0 and all(.command==$bin))' "$C" >/dev/null
-jq --arg bin "$D/duet" '
+jq --arg bin "$D/duet" --slurpfile tools contracts/tools.json '
 (.mcpServers.duet // .mcpServers["astra-worker"]) as $prev |
 del(.mcpServers["sol-worker","astra-worker"]) |
-.mcpServers.duet = ($prev + {command:$bin,args:["serve","antigravity"]})' "$B/mcp_config.json" > "$B/config.new"
+.mcpServers.duet = ($prev + {
+  command: $bin,
+  args: ["serve", "antigravity"],
+  env: (($prev.env // {}) | del(.CODEX_MCP_MAX_CONCURRENCY)),
+  enabledTools: $tools[0]
+})' "$B/mcp_config.json" > "$B/config.new"
 "$bin" skill codex > "$B/native.new"
 "$bin" skill antigravity > "$B/skill.new"
 replace_file(){
@@ -42,11 +46,12 @@ replace_file(){
 rollback(){
  replace_file "$B/mcp_config.json" "$C" 600
  replace_file "$B/duet" "$D/duet" 700
- replace_file "$B/codex/SKILL.md" "$N/SKILL.md" 600
- cp -R "$B/skill/." "$S/"
+ if [ -f "$B/codex/SKILL.md" ]; then replace_file "$B/codex/SKILL.md" "$N/SKILL.md" 600; fi
+ if [ -d "$B/skill" ]; then cp -R "$B/skill/." "$S/"; fi
 }
 cmp "$B/mcp_config.json" "$C"
 trap 'rollback' EXIT
+mkdir -p "$S/references" "$N"
 replace_file "$bin" "$D/duet" 700
 replace_file "$B/native.new" "$N/SKILL.md" 600
 replace_file "$B/skill.new" "$S/SKILL.md" 600

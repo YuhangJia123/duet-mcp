@@ -1,0 +1,5 @@
+派单传 mode（build 或 verify）、可选 scope（默认 coordinator，明确小活可直传 leaf 自动退化 1 层）、绝对 cwd、prompt 与可选 depends_on。只读构建调查传 mode="build", read_only=true；独立审计传 mode="verify"。默认使用 CPU，仅在已配置 GPU 且用户明确授权时传 gpu_ids。coordinator 默认 timeout_sec=1800（用户明确不限时传 0）；leaf 默认 300 秒且强制 ephemeral。
+每个 listen 票据只启动一次 ~/.local/bin/duet listen TICKET。正常监听不轮询，监听不可用时每 300 秒最多查一次，用户询问时立即查 duet_watch(jobs=[短号],wait_sec=0)。
+重连先用 duet_list 和 duet_watch 核对 UID、依赖和目录。补充要求用 duet_steer(job,uid,message) 并核实 steer_hook；加时用 duet_time(job,uid,add_sec)；立即停止（同时级联取消下游）用 duet_cancel。
+先看 duet_summary（重点核对 verdict= 与 approval= 标牌），按需用 section="tree" 查任务树、section="work" 查增量工作日志、section="all" 展开证据；缺口再取 duet_result 或 duet_output。coordinator 续接用 thread_id，新会话接替失败任务用 replaces。仅确认服务故障且获授权后按故障交接流程启用 duet_handoff。
+每批动手前用小白听得懂的大白话汇报 4 件事（改什么/为什么、动与不动、分批/并行方式、怎么验收），重大分岔或高风险时请示拍板；每批完成后用大白话汇报实际改动、实测结果与四类防御代码净增统计，并将用户新增讨论合流进滚动计划后再推进下一批。

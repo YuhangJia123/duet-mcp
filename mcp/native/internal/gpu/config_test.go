@@ -77,8 +77,8 @@ func TestInvalidCalls(t *testing.T) {
 	}
 }
 func TestNoGPU(t *testing.T) {
-	if args, err := Flags(Config{}, "", nil, nil); err != nil || len(args) != 0 {
-		t.Fatal(args, err)
+	if srv, err := MCPServer(Config{}, "", nil, nil); err != nil || srv != nil {
+		t.Fatal(srv, err)
 	}
 	if err := Serve(t.Context(), Config{}, GrantContext{}); err == nil {
 		t.Fatal("context-free GPU service started")

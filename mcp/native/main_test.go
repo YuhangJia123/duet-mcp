@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/buerka/codex-mcp/internal/codex"
+	"github.com/buerka/codex-mcp/internal/backends/codex"
 	"github.com/buerka/codex-mcp/internal/config"
 	"github.com/buerka/codex-mcp/internal/jobs"
 	"github.com/buerka/codex-mcp/internal/policy"
@@ -163,7 +163,7 @@ func TestListTools(t *testing.T) {
 	for _, tool := range res.Tools {
 		names = append(names, tool.Name)
 	}
-	want := []string{"codex_cancel", "codex_list", "codex_output", "codex_result", "codex_run", "codex_status", "codex_steer", "codex_summary", "codex_time", "codex_watch"}
+	want := []string{"duet_cancel", "duet_list", "duet_output", "duet_result", "duet_run", "duet_status", "duet_steer", "duet_summary", "duet_time", "duet_watch"}
 	sort.Strings(names)
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Fatalf("want %v, got %v", want, names)
@@ -176,7 +176,7 @@ func TestInitializeInstructions(t *testing.T) {
 	if init == nil || init.Instructions == "" {
 		t.Fatal("InitializeResult.instructions is empty; agents get no usage guidance at handshake")
 	}
-	for _, want := range []string{"codex_run", "codex_result", "read-only"} {
+	for _, want := range []string{"duet_run", "duet_result", "duet_output"} {
 		if !strings.Contains(init.Instructions, want) {
 			t.Fatalf("instructions missing %q:\n%s", want, init.Instructions)
 		}
@@ -188,7 +188,7 @@ func TestRunAndResult(t *testing.T) {
 	cs := testServer(t, false)
 	dir := t.TempDir()
 
-	run := callText(t, cs, "codex_run", map[string]any{
+	run := callText(t, cs, "duet_run", map[string]any{
 		"prompt":      "hello world",
 		"cwd":         dir,
 		"sandbox":     "read-only",
@@ -199,7 +199,7 @@ func TestRunAndResult(t *testing.T) {
 	}
 	id := jobID(t, run)
 
-	result := callText(t, cs, "codex_result", map[string]any{
+	result := callText(t, cs, "duet_result", map[string]any{
 		"job": id, "wait_sec": 10,
 	})
 	for _, want := range []string{"exit=0", "---", "echo: hello world", "second line", "usage="} {
@@ -208,16 +208,16 @@ func TestRunAndResult(t *testing.T) {
 		}
 	}
 
-	status := callText(t, cs, "codex_status", map[string]any{"job": id})
+	status := callText(t, cs, "duet_status", map[string]any{"job": id})
 	if !strings.Contains(status, "succeeded") || !strings.Contains(status, "exit=0") {
 		t.Fatalf("unexpected status: %q", status)
 	}
 
-	list := callText(t, cs, "codex_list", map[string]any{})
+	list := callText(t, cs, "duet_list", map[string]any{})
 	if !strings.Contains(list, id) || !strings.Contains(list, "succeeded") {
 		t.Fatalf("list missing job: %q", list)
 	}
-	if filtered := callText(t, cs, "codex_list", map[string]any{"state": "failed"}); filtered != "(no jobs)" {
+	if filtered := callText(t, cs, "duet_list", map[string]any{"state": "failed"}); filtered != "(no jobs)" {
 		t.Fatalf("failed filter = %q", filtered)
 	}
 }
@@ -228,11 +228,11 @@ func TestFinalFileMode(t *testing.T) {
 	}
 	t.Setenv("FAKE_CODEX_SCENARIO", "success")
 	cs, jobsDir := testServerWithJobsDir(t, false)
-	run := callText(t, cs, "codex_run", map[string]any{
+	run := callText(t, cs, "duet_run", map[string]any{
 		"prompt": "mode", "cwd": t.TempDir(), "sandbox": "read-only",
 	})
 	id := jobID(t, run)
-	callText(t, cs, "codex_result", map[string]any{"job": id, "wait_sec": 10})
+	callText(t, cs, "duet_result", map[string]any{"job": id, "wait_sec": 10})
 
 	info, err := os.Stat(filepath.Join(jobsDir, id, "final.txt"))
 	if err != nil {
@@ -246,20 +246,20 @@ func TestFinalFileMode(t *testing.T) {
 func TestBigFinalSequentialPaging(t *testing.T) {
 	t.Setenv("FAKE_CODEX_SCENARIO", "big")
 	cs := testServer(t, false)
-	run := callText(t, cs, "codex_run", map[string]any{
+	run := callText(t, cs, "duet_run", map[string]any{
 		"prompt": "big", "cwd": t.TempDir(), "sandbox": "read-only",
 	})
 	id := jobID(t, run)
 
-	first := callText(t, cs, "codex_result", map[string]any{"job": id, "wait_sec": 10})
-	if !strings.Contains(first, "continue with codex_result job="+id+" offset=32768") {
+	first := callText(t, cs, "duet_result", map[string]any{"job": id, "wait_sec": 10})
+	if !strings.Contains(first, "continue with duet_result job="+id+" offset=32768") {
 		t.Fatalf("missing continuation note:\n%s", tail(first, 500))
 	}
 	if strings.Contains(first, "bytes omitted") {
 		t.Fatalf("text final must not elide the middle:\n%s", tail(first, 500))
 	}
 
-	last := callText(t, cs, "codex_result", map[string]any{
+	last := callText(t, cs, "duet_result", map[string]any{
 		"job": id, "offset": 98304,
 	})
 	if !strings.Contains(last, "THE-END") {
@@ -273,15 +273,15 @@ func TestBigFinalSequentialPaging(t *testing.T) {
 func TestJSONFinalFits(t *testing.T) {
 	t.Setenv("FAKE_CODEX_SCENARIO", "json")
 	cs := testServer(t, false)
-	run := callText(t, cs, "codex_run", map[string]any{
+	run := callText(t, cs, "duet_run", map[string]any{
 		"prompt": "json", "cwd": t.TempDir(), "sandbox": "read-only", "output_schema": `{"type":"object"}`,
 	})
 	id := jobID(t, run)
-	result := callText(t, cs, "codex_result", map[string]any{"job": id, "wait_sec": 10})
+	result := callText(t, cs, "duet_result", map[string]any{"job": id, "wait_sec": 10})
 	if !strings.Contains(result, `{"ok":true,"message":"fits"}`) {
 		t.Fatalf("small JSON not returned whole: %q", result)
 	}
-	if strings.Contains(result, "codex_output") {
+	if strings.Contains(result, "duet_output") {
 		t.Fatalf("small JSON should not need paging: %q", result)
 	}
 }
@@ -290,26 +290,26 @@ func TestJSONFinalNeverPartial(t *testing.T) {
 	t.Setenv("FAKE_CODEX_SCENARIO", "bigjson")
 	cs := testServer(t, false)
 	schema := `{"type":"object","properties":{"blob":{"type":"string"}},"required":["blob"]}`
-	run := callText(t, cs, "codex_run", map[string]any{
+	run := callText(t, cs, "duet_run", map[string]any{
 		"prompt": "json", "cwd": t.TempDir(), "sandbox": "read-only", "output_schema": schema,
 	})
 	id := jobID(t, run)
 
-	result := callText(t, cs, "codex_result", map[string]any{"job": id, "wait_sec": 10})
+	result := callText(t, cs, "duet_result", map[string]any{"job": id, "wait_sec": 10})
 	if strings.Contains(result, `"blob"`) {
-		t.Fatalf("codex_result returned partial JSON:\n%s", tail(result, 300))
+		t.Fatalf("duet_result returned partial JSON:\n%s", tail(result, 300))
 	}
-	if !strings.Contains(result, "codex_output id="+id+":final offset=0 length=65536") {
+	if !strings.Contains(result, "duet_output id="+id+":final offset=0 length=65536") {
 		t.Fatalf("missing JSON paging hint:\n%s", result)
 	}
 
-	page := callText(t, cs, "codex_output", map[string]any{
+	page := callText(t, cs, "duet_output", map[string]any{
 		"id": id + ":final", "length": 65536,
 	})
-	if !strings.HasPrefix(page, `{"blob":"`) || !strings.Contains(page, "continue with codex_output") {
+	if !strings.HasPrefix(page, `{"blob":"`) || !strings.Contains(page, "continue with duet_output") {
 		t.Fatalf("unexpected first raw page: %q", tail(page, 300))
 	}
-	last := callText(t, cs, "codex_output", map[string]any{
+	last := callText(t, cs, "duet_output", map[string]any{
 		"id": id + ":final", "offset": 65536,
 	})
 	if !strings.Contains(last, `"}`) {
@@ -320,19 +320,19 @@ func TestJSONFinalNeverPartial(t *testing.T) {
 func TestFailedJob(t *testing.T) {
 	t.Setenv("FAKE_CODEX_SCENARIO", "fail")
 	cs := testServer(t, false)
-	run := callText(t, cs, "codex_run", map[string]any{
+	run := callText(t, cs, "duet_run", map[string]any{
 		"prompt": "fail", "cwd": t.TempDir(), "sandbox": "read-only",
 	})
 	id := jobID(t, run)
 
-	result := callText(t, cs, "codex_result", map[string]any{"job": id, "wait_sec": 10})
+	result := callText(t, cs, "duet_result", map[string]any{"job": id, "wait_sec": 10})
 	for _, want := range []string{"failed", "exit=1", "error=fake turn failure", "partial answer", "[stderr]", "fake stderr"} {
 		if !strings.Contains(result, want) {
 			t.Fatalf("failed result missing %q:\n%s", want, result)
 		}
 	}
 
-	status := callText(t, cs, "codex_status", map[string]any{"job": id})
+	status := callText(t, cs, "duet_status", map[string]any{"job": id})
 	if !strings.Contains(status, "failed") || !strings.Contains(status, "stderr=") {
 		t.Fatalf("unexpected failed status: %q", status)
 	}
@@ -342,25 +342,25 @@ func TestCancelRunning(t *testing.T) {
 	t.Setenv("FAKE_CODEX_SCENARIO", "sleep")
 	t.Setenv("FAKE_CODEX_SLEEP_MS", "30000")
 	cs := testServer(t, false)
-	run := callText(t, cs, "codex_run", map[string]any{
+	run := callText(t, cs, "duet_run", map[string]any{
 		"prompt": "sleep", "cwd": t.TempDir(), "sandbox": "read-only", "timeout_sec": 60,
 	})
 	id := jobID(t, run)
 
-	status := callText(t, cs, "codex_status", map[string]any{"job": id, "wait_sec": 1})
+	status := callText(t, cs, "duet_status", map[string]any{"job": id, "wait_sec": 1})
 	if !strings.Contains(status, "running") && !strings.Contains(status, "queued") {
 		t.Fatalf("unexpected running status: %q", status)
 	}
 
-	canceled := callText(t, cs, "codex_cancel", map[string]any{"job": id, "grace_sec": 2})
+	canceled := callText(t, cs, "duet_cancel", map[string]any{"job": id, "grace_sec": 2})
 	if !strings.Contains(canceled, "canceled") && !strings.Contains(canceled, "cancel=requested") {
 		t.Fatalf("unexpected cancel response: %q", canceled)
 	}
-	final := callText(t, cs, "codex_status", map[string]any{"job": id, "wait_sec": 3})
+	final := callText(t, cs, "duet_status", map[string]any{"job": id, "wait_sec": 3})
 	if !strings.Contains(final, "canceled") {
 		t.Fatalf("job did not reach canceled: %q", final)
 	}
-	result := callText(t, cs, "codex_result", map[string]any{"job": id})
+	result := callText(t, cs, "duet_result", map[string]any{"job": id})
 	if !strings.Contains(result, "canceled") || !strings.Contains(result, "(no final message)") {
 		t.Fatalf("unexpected canceled result: %q", result)
 	}
@@ -369,19 +369,19 @@ func TestCancelRunning(t *testing.T) {
 func TestOutputPages(t *testing.T) {
 	t.Setenv("FAKE_CODEX_SCENARIO", "success")
 	cs := testServer(t, false)
-	run := callText(t, cs, "codex_run", map[string]any{
+	run := callText(t, cs, "duet_run", map[string]any{
 		"prompt": "pages", "cwd": t.TempDir(), "sandbox": "read-only",
 	})
 	id := jobID(t, run)
-	callText(t, cs, "codex_result", map[string]any{"job": id, "wait_sec": 10})
+	callText(t, cs, "duet_result", map[string]any{"job": id, "wait_sec": 10})
 
-	first := callText(t, cs, "codex_output", map[string]any{
+	first := callText(t, cs, "duet_output", map[string]any{
 		"id": id + ":events", "length": 40,
 	})
-	if !strings.Contains(first, "continue with codex_output id="+id+":events offset=40") {
+	if !strings.Contains(first, "continue with duet_output id="+id+":events offset=40") {
 		t.Fatalf("missing events continuation: %q", first)
 	}
-	rest := callText(t, cs, "codex_output", map[string]any{
+	rest := callText(t, cs, "duet_output", map[string]any{
 		"id": id + ":events", "offset": 40,
 	})
 	all := first + rest
@@ -391,11 +391,11 @@ func TestOutputPages(t *testing.T) {
 		}
 	}
 
-	final := callText(t, cs, "codex_output", map[string]any{"id": id})
+	final := callText(t, cs, "duet_output", map[string]any{"id": id})
 	if !strings.Contains(final, "echo: pages") {
 		t.Fatalf("final page = %q", final)
 	}
-	empty := callText(t, cs, "codex_output", map[string]any{"id": id + ":stderr"})
+	empty := callText(t, cs, "duet_output", map[string]any{"id": id + ":stderr"})
 	if !strings.Contains(empty, "empty or not created yet") {
 		t.Fatalf("stderr page = %q", empty)
 	}
@@ -410,19 +410,19 @@ func TestToolErrors(t *testing.T) {
 		args map[string]any
 		want string
 	}{
-		{"codex_run", map[string]any{"prompt": "  ", "cwd": dir}, "prompt"},
-		{"codex_run", map[string]any{"prompt": "x", "cwd": filepath.Join(dir, "missing")}, "path"},
-		{"codex_run", map[string]any{"prompt": "x", "cwd": dir, "sandbox": "danger-full-access"}, "disabled"},
-		{"codex_run", map[string]any{"prompt": "x", "cwd": dir, "sandbox": "nope"}, "sandbox"},
-		{"codex_run", map[string]any{"prompt": "x", "cwd": dir, "output_schema": "{"}, "valid JSON"},
-		{"codex_run", map[string]any{"prompt": "x", "cwd": dir, "thread_id": "t", "profile": "p"}, "profile"},
-		{"codex_run", map[string]any{"prompt": "x", "cwd": dir, "sandbox": "read-only", "add_dirs": []string{dir}}, "add_dirs"},
-		{"codex_status", map[string]any{"job": "cx-999"}, "no job"},
-		{"codex_result", map[string]any{"job": "cx-999"}, "no job"},
-		{"codex_output", map[string]any{"id": "cx-999:final"}, "no job"},
-		{"codex_output", map[string]any{"id": "cx-1:bogus"}, "unknown output kind"},
-		{"codex_cancel", map[string]any{"job": "cx-999"}, "no job"},
-		{"codex_list", map[string]any{"state": "bogus"}, "unknown state"},
+		{"duet_run", map[string]any{"prompt": "  ", "cwd": dir}, "prompt"},
+		{"duet_run", map[string]any{"prompt": "x", "cwd": filepath.Join(dir, "missing")}, "path"},
+		{"duet_run", map[string]any{"prompt": "x", "cwd": dir, "sandbox": "danger-full-access"}, "disabled"},
+		{"duet_run", map[string]any{"prompt": "x", "cwd": dir, "sandbox": "nope"}, "sandbox"},
+		{"duet_run", map[string]any{"prompt": "x", "cwd": dir, "output_schema": "{"}, "valid JSON"},
+		{"duet_run", map[string]any{"prompt": "x", "cwd": dir, "thread_id": "t", "profile": "p"}, "profile"},
+		{"duet_run", map[string]any{"prompt": "x", "cwd": dir, "sandbox": "read-only", "add_dirs": []string{dir}}, "add_dirs"},
+		{"duet_status", map[string]any{"job": "cx-999"}, "no job"},
+		{"duet_result", map[string]any{"job": "cx-999"}, "no job"},
+		{"duet_output", map[string]any{"id": "cx-999:final"}, "no job"},
+		{"duet_output", map[string]any{"id": "cx-1:bogus"}, "unknown output kind"},
+		{"duet_cancel", map[string]any{"job": "cx-999"}, "no job"},
+		{"duet_list", map[string]any{"state": "bogus"}, "unknown state"},
 	}
 	for _, tc := range cases {
 		res, err := callTool(t, cs, tc.tool, tc.args)
@@ -436,14 +436,14 @@ func TestToolErrors(t *testing.T) {
 func TestFullAccessAllowed(t *testing.T) {
 	t.Setenv("FAKE_CODEX_SCENARIO", "success")
 	cs := testServer(t, true)
-	run := callText(t, cs, "codex_run", map[string]any{
+	run := callText(t, cs, "duet_run", map[string]any{
 		"prompt": "yolo", "cwd": t.TempDir(), "sandbox": "danger-full-access",
 	})
 	if !strings.Contains(run, "sandbox=danger-full-access") {
 		t.Fatalf("unexpected run: %q", run)
 	}
 	id := jobID(t, run)
-	result := callText(t, cs, "codex_result", map[string]any{"job": id, "wait_sec": 10})
+	result := callText(t, cs, "duet_result", map[string]any{"job": id, "wait_sec": 10})
 	if !strings.Contains(result, "exit=0") {
 		t.Fatalf("full access job failed: %q", result)
 	}
@@ -452,7 +452,7 @@ func TestFullAccessAllowed(t *testing.T) {
 func TestResumePath(t *testing.T) {
 	t.Setenv("FAKE_CODEX_SCENARIO", "success")
 	cs := testServer(t, false)
-	run := callText(t, cs, "codex_run", map[string]any{
+	run := callText(t, cs, "duet_run", map[string]any{
 		"prompt":    "continue",
 		"cwd":       t.TempDir(),
 		"sandbox":   "read-only",
@@ -462,14 +462,14 @@ func TestResumePath(t *testing.T) {
 		t.Fatalf("missing resume marker: %q", run)
 	}
 	id := jobID(t, run)
-	result := callText(t, cs, "codex_result", map[string]any{"job": id, "wait_sec": 10})
+	result := callText(t, cs, "duet_result", map[string]any{"job": id, "wait_sec": 10})
 	if !strings.Contains(result, "echo: continue") {
 		t.Fatalf("resume result = %q", result)
 	}
 }
 
 func TestNextOffset(t *testing.T) {
-	text := "job=cx-1 ...\n---\nbody\n...[4 more bytes; continue with codex_result job=cx-1 offset=123]...\n"
+	text := "job=cx-1 ...\n---\nbody\n...[4 more bytes; continue with duet_result job=cx-1 offset=123]...\n"
 	off, ok := nextOffset(text)
 	if !ok || off != 123 {
 		t.Fatalf("nextOffset = %d, %v", off, ok)
@@ -480,7 +480,7 @@ func TestNextOffset(t *testing.T) {
 }
 
 func nextOffset(text string) (int, bool) {
-	const marker = "continue with codex_result job="
+	const marker = "continue with duet_result job="
 	i := strings.LastIndex(text, marker)
 	if i < 0 {
 		return 0, false

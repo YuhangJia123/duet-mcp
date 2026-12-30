@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+
+	"github.com/buerka/codex-mcp/internal/worker"
 )
 
 // maxParseLine bounds how much of one JSONL line is decoded. Larger lines are
@@ -16,7 +18,7 @@ const maxLastMessage = 4 << 20
 // ParseResult is the metadata extracted from a JSONL event stream.
 type ParseResult struct {
 	ThreadID    string
-	Usage       *Usage
+	Usage       *worker.Usage
 	Failure     string
 	LastMessage string
 	Events      int
@@ -24,12 +26,12 @@ type ParseResult struct {
 }
 
 type event struct {
-	Type     string      `json:"type"`
-	ThreadID string      `json:"thread_id"`
-	Usage    *Usage      `json:"usage"`
-	Error    *eventError `json:"error"`
-	Message  string      `json:"message"`
-	Item     *item       `json:"item"`
+	Type     string        `json:"type"`
+	ThreadID string        `json:"thread_id"`
+	Usage    *worker.Usage `json:"usage"`
+	Error    *eventError   `json:"error"`
+	Message  string        `json:"message"`
+	Item     *item         `json:"item"`
 }
 
 type eventError struct {

@@ -2,27 +2,25 @@ package main
 
 import (
 	"context"
-
 	"fmt"
-	"github.com/buerka/codex-mcp/internal/codex"
-	"github.com/buerka/codex-mcp/internal/gpu"
-	"github.com/buerka/codex-mcp/internal/jobs"
-	"github.com/buerka/codex-mcp/internal/output"
-	"github.com/buerka/codex-mcp/internal/policy"
-	"github.com/buerka/codex-mcp/internal/session"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/buerka/codex-mcp/internal/gpu"
+	"github.com/buerka/codex-mcp/internal/jobs"
+	"github.com/buerka/codex-mcp/internal/output"
+	"github.com/buerka/codex-mcp/internal/policy"
+	"github.com/buerka/codex-mcp/internal/session"
+	"github.com/buerka/codex-mcp/internal/worker"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type hierarchy struct {
 	dispatch     sync.Mutex
-	pool         sync.Mutex
-	capacity     int
 	log          notebook
 	trees        sync.Map
 	parent       *App
@@ -35,14 +33,17 @@ type hierarchy struct {
 
 func (a *App) unified() bool { return a.route == "antigravity" || a.route == "codex" }
 
+// Assignment is the unified 2x2 orthogonal dispatch schema (mode x scope + DAG depends_on).
 type Assignment struct {
-	Mode      string   `json:"mode" jsonschema:"主任务选开发或审计，子任务选实现或调研"`
+	Mode      string   `json:"mode" jsonschema:"build (可写构建/验证) 或 verify (严格只读核查/审计)"`
+	Scope     string   `json:"scope,omitempty" jsonschema:"coordinator (总包: 可分派 leaf + 持久循环回收，主聊天默认) 或 leaf (叶子: 禁转派 + 用完即焚，子任务强制)"`
 	Cwd       string   `json:"cwd" jsonschema:"授权项目绝对目录"`
 	Prompt    string   `json:"prompt"`
+	DependsOn []string `json:"depends_on,omitempty" jsonschema:"前置依赖任务 ID 列表；全部成功后自动解锁，阻塞期间不占 API 槽"`
 	ReadOnly  bool     `json:"read_only,omitempty"`
 	Thread    string   `json:"thread_id,omitempty"`
 	Replaces  string   `json:"replaces,omitempty"`
-	Timeout   *int64   `json:"timeout_sec,omitempty" jsonschema:"整单默认1800秒，用户明确不限时传0。子任务默认300秒且不得超过父任务剩余时间"`
+	Timeout   *int64   `json:"timeout_sec,omitempty" jsonschema:"coordinator 默认1800秒(0=不限时)；leaf 默认300秒且子任务不得超过父任务剩余时间"`
 	GPU       []int    `json:"gpu_ids,omitempty"`
 	Network   *bool    `json:"network,omitempty"`
 	Images    []string `json:"images,omitempty"`
@@ -51,23 +52,23 @@ type Assignment struct {
 }
 
 func gateway(a *App) *mcp.Server {
-	hint := "按独立目标选择开发或审计。只读调查用开发加 read_only=true。重连后先查列表和 UID。"
+	hint := "按 2x2 正交模型派单：mode=build|verify，scope=coordinator(复杂模块，默认)|leaf(明确小活直派，自动退化1层)。支持 depends_on 拓扑依赖。重连后先查列表和 UID。"
 	if a.route == "child" {
-		hint = "按父任务授权用实现或调研。不得继续转派。权限=" + a.grant
+		hint = "按父任务授权派发 leaf 子任务（mode=build|verify，禁止 coordinator 递归转派）。支持 depends_on。权限=" + a.grant
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "duet", Version: version}, &mcp.ServerOptions{Instructions: hint})
-	mcp.AddTool(s, &mcp.Tool{Name: "codex_run", Description: hint}, a.assign)
-	mcp.AddTool(s, &mcp.Tool{Name: "codex_watch", Description: "混合等待任一任务结束，查询 UID 和剩余时间"}, a.Watch)
-	mcp.AddTool(s, &mcp.Tool{Name: "codex_summary", Description: "查交付摘要、tree 任务树、work 工作日志或 all 证据"}, a.report)
-	mcp.AddTool(s, &mcp.Tool{Name: "codex_list", Description: "按时间合并各模式任务"}, a.List)
-	mcp.AddTool(s, &mcp.Tool{Name: "codex_result", Description: "读取交付原文"}, a.Result)
-	mcp.AddTool(s, &mcp.Tool{Name: "codex_status", Description: "查询任务状态"}, a.Status)
-	mcp.AddTool(s, &mcp.Tool{Name: "codex_output", Description: "按页取证"}, a.Output)
-	mcp.AddTool(s, &mcp.Tool{Name: "codex_cancel", Description: "取消任务和未结束的下游"}, a.Cancel)
-	mcp.AddTool(s, &mcp.Tool{Name: "codex_time", Description: "按 UID 追加运行秒数"}, a.Time)
+	mcp.AddTool(s, &mcp.Tool{Name: "duet_run", Description: hint}, a.assign)
+	mcp.AddTool(s, &mcp.Tool{Name: "duet_watch", Description: "混合等待任一任务结束，查询 UID、依赖和剩余时间"}, a.Watch)
+	mcp.AddTool(s, &mcp.Tool{Name: "duet_summary", Description: "查交付摘要（含 verdict/approval 门禁标牌）、tree 任务树、work 工作日志或 all 证据"}, a.report)
+	mcp.AddTool(s, &mcp.Tool{Name: "duet_list", Description: "按时间列出各任务状态与依赖"}, a.List)
+	mcp.AddTool(s, &mcp.Tool{Name: "duet_result", Description: "读取交付原文"}, a.Result)
+	mcp.AddTool(s, &mcp.Tool{Name: "duet_status", Description: "查询单个任务状态"}, a.Status)
+	mcp.AddTool(s, &mcp.Tool{Name: "duet_output", Description: "按页取证（final/events/stderr）"}, a.Output)
+	mcp.AddTool(s, &mcp.Tool{Name: "duet_cancel", Description: "取消任务并级联取消依赖它的下游"}, a.Cancel)
+	mcp.AddTool(s, &mcp.Tool{Name: "duet_time", Description: "按 UID 追加运行秒数"}, a.Time)
 	if a.unified() {
-		mcp.AddTool(s, &mcp.Tool{Name: "codex_handoff", Description: "确认故障后按宿主交接"}, a.Handoff)
-		mcp.AddTool(s, &mcp.Tool{Name: "codex_steer", Description: "补充任务要求"}, a.Steer)
+		mcp.AddTool(s, &mcp.Tool{Name: "duet_handoff", Description: "确认故障后按宿主交接"}, a.Handoff)
+		mcp.AddTool(s, &mcp.Tool{Name: "duet_steer", Description: "补充运行中任务要求"}, a.Steer)
 	}
 	if a.route == "child" {
 		mcp.AddTool(s, &mcp.Tool{Name: "work_log", Description: "本单 overview、summary、put、resolve、history、children、request、steering"}, a.workLog)
@@ -75,6 +76,7 @@ func gateway(a *App) *mcp.Server {
 	}
 	return s
 }
+
 func (a *App) budget() (int64, error) {
 	p, ok := a.parent.mgr.Snapshot(a.owner.ID)
 	if !ok || p.UID != a.owner.UID || p.State != jobs.Running || p.CancelRequested {
@@ -89,6 +91,7 @@ func (a *App) budget() (int64, error) {
 	}
 	return n, nil
 }
+
 func (a *App) assign(ctx context.Context, r *mcp.CallToolRequest, q Assignment) (*mcp.CallToolResult, any, error) {
 	a.dispatch.Lock()
 	defer a.dispatch.Unlock()
@@ -99,21 +102,63 @@ func (a *App) assign(ctx context.Context, r *mcp.CallToolRequest, q Assignment) 
 	if e != nil {
 		return ToolError(e)
 	}
-	in := RunIn{mode: q.Mode, Cwd: cwd, Prompt: q.Prompt, ThreadID: q.Thread, TimeoutSec: q.Timeout, GPUIds: q.GPU, Network: q.Network, Images: q.Images, OutputSchema: q.Schema, Ephemeral: q.Ephemeral, Sandbox: "read-only", Effort: "high"}
+	if q.Mode != "build" && q.Mode != "verify" {
+		return ToolError(fmt.Errorf("mode must be build or verify"))
+	}
+
+	scope := q.Scope
+	in := RunIn{
+		mode:         q.Mode,
+		Cwd:          cwd,
+		Prompt:       q.Prompt,
+		DependsOn:    q.DependsOn,
+		ThreadID:     q.Thread,
+		TimeoutSec:   q.Timeout,
+		GPUIds:       q.GPU,
+		Network:      q.Network,
+		Images:       q.Images,
+		OutputSchema: q.Schema,
+		Ephemeral:    q.Ephemeral,
+		Sandbox:      "read-only",
+		Effort:       "high",
+	}
+
 	if a.unified() {
-		if q.Mode != "开发" && q.Mode != "审计" {
-			return ToolError(fmt.Errorf("请选择开发或审计"))
+		if scope == "" {
+			scope = "coordinator"
 		}
-		if q.Mode == "开发" {
+		if scope != "coordinator" && scope != "leaf" {
+			return ToolError(fmt.Errorf("scope must be coordinator or leaf"))
+		}
+		in.scope = scope
+		if q.Mode == "build" {
 			if q.ReadOnly {
 				in.Effort = "medium"
 			} else {
 				in.Sandbox = "workspace-write"
 			}
 		}
+		if scope == "leaf" {
+			if q.Thread != "" || q.Replaces != "" {
+				return ToolError(fmt.Errorf("ephemeral leaf tasks cannot resume or replace"))
+			}
+			in.Ephemeral = true
+			in.Effort = "medium"
+			if q.Timeout == nil {
+				n := int64(300)
+				in.TimeoutSec = &n
+			}
+		}
 	} else {
-		if q.Mode != "调研" && (q.Mode != "实现" || a.grant == "read-only") {
-			return ToolError(fmt.Errorf("子任务模式超出授权"))
+		if scope == "" {
+			scope = "leaf"
+		}
+		if scope != "leaf" {
+			return ToolError(fmt.Errorf("child tasks must use scope=leaf (max depth is 2)"))
+		}
+		in.scope = "leaf"
+		if q.Mode == "build" && !q.ReadOnly && a.grant == "read-only" {
+			return ToolError(fmt.Errorf("parent is read-only; writable build leaf not permitted"))
 		}
 		if q.Thread != "" || q.Replaces != "" {
 			return ToolError(fmt.Errorf("child tasks must be new"))
@@ -136,18 +181,7 @@ func (a *App) assign(ctx context.Context, r *mcp.CallToolRequest, q Assignment) 
 			v := false
 			in.Network = &v
 		}
-		a.parent.pool.Lock()
-		defer a.parent.pool.Unlock()
-		limit := a.parent.capacity
-		if limit <= 0 {
-			limit = 4
-		}
-		active := 0
-		a.parent.trees.Range(func(_, v any) bool { active += v.(*App).mgr.Activity(); return active < limit })
-		if active >= limit || a.mgr.Activity() >= 3 {
-			return ToolError(fmt.Errorf("BUSY"))
-		}
-		if q.Mode == "实现" && !q.ReadOnly {
+		if q.Mode == "build" && !q.ReadOnly {
 			in.Sandbox = "workspace-write"
 			if a.grant == "test-only" {
 				if len(q.GPU) > 0 {
@@ -162,6 +196,7 @@ func (a *App) assign(ctx context.Context, r *mcp.CallToolRequest, q Assignment) 
 			}
 		}
 	}
+
 	if strings.TrimSpace(q.Prompt) == "" {
 		return ToolError(fmt.Errorf("empty prompt"))
 	}
@@ -172,8 +207,13 @@ func (a *App) assign(ctx context.Context, r *mcp.CallToolRequest, q Assignment) 
 		found := false
 		for _, s := range a.mgr.List(200, "") {
 			if (q.Thread != "" && s.ThreadID == q.Thread) || (q.Replaces != "" && q.Replaces == s.ID) {
-				if !s.Terminal() || s.Cwd != cwd || s.Sandbox != in.Sandbox || !strings.HasPrefix(s.ID, map[string]string{"开发": "dev-", "审计": "audit-"}[q.Mode]) || q.Replaces != "" && (s.State == jobs.Succeeded || a.replacements[s.UID] != "") {
+				if !s.Terminal() || s.Cwd != cwd || s.Sandbox != in.Sandbox || s.Mode != q.Mode || s.Scope != scope || q.Replaces != "" && (s.State == jobs.Succeeded || a.replacements[s.UID] != "") {
 					return ToolError(fmt.Errorf("original job scope, mode or state mismatch"))
+				}
+				if prior, ok := a.trees.Load(s.UID); ok {
+					if summary := prior.(*App).log.resume(); summary != "" {
+						in.Prompt += "\n上单工作记录，仅作线索，按当前要求核对，不扩大权限。\n" + summary
+					}
 				}
 				found = true
 				break
@@ -194,74 +234,86 @@ func (a *App) assign(ctx context.Context, r *mcp.CallToolRequest, q Assignment) 
 	return result, meta, err
 }
 
-func (a *App) modeFlags(i *RunIn, h hostConfig) ([]string, error) {
-	p, ok := profiles[i.mode]
+func (a *App) modeConfig(i *RunIn) (managedSpec, error) {
+	p, ok := modeProfiles[i.mode]
 	if !ok {
-		return nil, fmt.Errorf("missing mode")
+		return managedSpec{}, fmt.Errorf("missing mode %q", i.mode)
 	}
-	i.Model = h.Astra
 	var parent *gpu.GrantContext
 	if a.route == "child" {
-		i.Model = h.Sol
 		parent = &gpu.GrantContext{Cwd: a.owner.Cwd, IDs: a.gpu}
 	}
-	flags := []string{"-c", "features.multi_agent=false", "-c", "features.plugins=false", "-c", "mcp_servers={}"}
-	role := templateText("rules") + "本次模式为" + i.mode + "。禁止加载 Duet Skill。" + modeText(p) + "未完成首行 STATUS: PARTIAL 或 STATUS: FAILED。"
-	if a.unified() {
-		role += templateText("tools/coord")
-		if i.mode == "开发" && i.Sandbox == "read-only" {
-			role += "本单只能下派调研。"
+	role := templateText("rules") + "本次任务 mode=" + i.mode + " scope=" + i.scope + "。禁止加载 Duet Skill。" + modeText(p) + "未完成首行 STATUS: PARTIAL 或 STATUS: FAILED。"
+	if i.scope == "coordinator" {
+		role += templateText("coordinator") + templateText("tools/coord")
+		if i.mode == "build" && i.Sandbox == "read-only" {
+			role += "本单只读授权，子任务禁止修改源码。"
 		}
+	} else {
+		role += templateText("leaf")
 	}
 	role += templateText("tools/evidence")
 	if i.Sandbox == "read-only" {
 		role += "本单项目只读。"
 	}
-	if a.route == "child" {
-		role += "不可再分派。"
-	}
+	var servers []worker.MCPServer
 	if len(i.GPUIds) > 0 {
-		g, e := gpu.Flags(h.GPU, i.Cwd, i.GPUIds, parent)
+		srv, e := gpu.MCPServer(a.duetCfg.GPU, i.Cwd, i.GPUIds, parent)
 		if e != nil {
-			return nil, e
+			return managedSpec{}, e
 		}
-		flags = append(flags, g...)
+		if srv != nil {
+			servers = append(servers, *srv)
+		}
 		role += "实卡测试仅用 duet_gpu.gpu_test，限授权子集 " + quoted(i.GPUIds)
 	}
-	flags = append(flags, "-c", "developer_instructions="+quoted(role))
-	return append(flags, hookFlags()...), nil
+	return managedSpec{
+		managed:      true,
+		instructions: role,
+		mcpServers:   servers,
+		enableHooks:  true,
+	}, nil
 }
 
 type coordinator struct {
-	codex.Runner
-	a *App
+	base worker.Runner
+	a    *App
 }
 
-func (c *coordinator) Run(ctx context.Context, s codex.RunSpec, h codex.Hooks) (codex.RunResult, error) {
+func (c *coordinator) Run(ctx context.Context, s worker.RunSpec, h worker.Hooks) (worker.RunResult, error) {
+	// Leaf tasks never mount duet_tasks and never start a child MCP server.
+	if s.Scope != "coordinator" {
+		return c.base.Run(ctx, s, h)
+	}
 	dir := filepath.Dir(s.FinalPath)
 	owner, ok := c.a.mgr.Snapshot(filepath.Base(dir))
 	if !ok || owner.Paths.Dir != dir {
-		return codex.RunResult{}, fmt.Errorf("missing parent")
+		return worker.RunResult{}, fmt.Errorf("missing parent")
 	}
 	cfg := c.a.cfg
-	cfg.MaxConcurrency = 3
+	if cap := c.a.duetCfg.totalCapacity(); cap > 0 {
+		cfg.MaxConcurrency = cap
+	}
 	cfg.Retention = 100
 	cfg.JobsDir = filepath.Join(dir, "children")
 	pol, e := policy.New(s.Cwd, false)
 	if e != nil {
-		return codex.RunResult{}, e
+		return worker.RunResult{}, e
 	}
-	mgr, e := jobs.New(cfg, c.Runner)
+	mgr, e := jobs.New(cfg, c.base)
 	if e != nil {
-		return codex.RunResult{}, e
+		return worker.RunResult{}, e
 	}
 	grant := s.Sandbox
-	if s.Mode == "审计" {
+	if s.Mode == "verify" {
 		grant = "test-only"
 	}
 	a := newApp(cfg, mgr, pol)
 	a.route = "child"
 	a.home = c.a.home
+	a.duetCfg = c.a.duetCfg
+	a.backends = c.a.backends
+	a.backend = c.a.backend
 	a.hierarchy = &hierarchy{parent: c.a, owner: owner, grant: grant, gpu: s.GPU, network: s.Network}
 	c.a.trees.Range(func(k, v any) bool {
 		if _, ok := c.a.mgr.Snapshot(v.(*App).owner.ID); !ok {
@@ -276,11 +328,11 @@ func (c *coordinator) Run(ctx context.Context, s codex.RunSpec, h codex.Hooks) (
 	endpoint := filepath.Join(dir, owner.UID)
 	exe, e := os.Executable()
 	if e != nil {
-		return codex.RunResult{}, e
+		return worker.RunResult{}, e
 	}
 	ready := make(chan error, 1)
 	go func() {
-		ready <- session.Serve(life, endpoint, func(l context.Context, conn net.Conn) {
+		ready <- session.ServeEphemeral(life, endpoint, func(l context.Context, conn net.Conn) {
 			_ = newServer(a).Run(l, &mcp.IOTransport{Reader: conn, Writer: conn})
 		})
 	}()
@@ -289,11 +341,11 @@ func (c *coordinator) Run(ctx context.Context, s codex.RunSpec, h codex.Hooks) (
 	for {
 		select {
 		case <-timer.C:
-			return codex.RunResult{}, fmt.Errorf("child service startup timed out")
+			return worker.RunResult{}, fmt.Errorf("child service startup timed out")
 		case err := <-ready:
-			return codex.RunResult{}, fmt.Errorf("child service unavailable: %v", err)
+			return worker.RunResult{}, fmt.Errorf("child service unavailable: %v", err)
 		case <-life.Done():
-			return codex.RunResult{}, life.Err()
+			return worker.RunResult{}, life.Err()
 		case <-time.After(10 * time.Millisecond):
 		}
 		conn, err := session.Dial(endpoint)
@@ -302,7 +354,13 @@ func (c *coordinator) Run(ctx context.Context, s codex.RunSpec, h codex.Hooks) (
 			break
 		}
 	}
-	s.Extra = append(s.Extra, "-c", "mcp_servers.duet_tasks.command="+quoted(exe), "-c", "mcp_servers.duet_tasks.args="+quoted([]string{"child", endpoint}), "-c", "mcp_servers.duet_tasks.enabled=true", "-c", "mcp_servers.duet_tasks.tool_timeout_sec=150")
+	s.MCPServers = append(s.MCPServers, worker.MCPServer{
+		Name:           "duet_tasks",
+		Command:        exe,
+		Args:           []string{"child", endpoint},
+		Enabled:        true,
+		ToolTimeoutSec: 150,
+	})
 	signal := compactSignal{UID: owner.UID, Thread: s.ThreadID, Started: time.Now().UTC()}
 	h.OnEvent = func(kind, thread string) {
 		switch kind {
@@ -319,5 +377,5 @@ func (c *coordinator) Run(ctx context.Context, s codex.RunSpec, h codex.Hooks) (
 		saveRecovery(dir, "compact.json", signal)
 	}
 	defer os.Remove(filepath.Join(dir, "compact.json"))
-	return c.Runner.Run(ctx, s, h)
+	return c.base.Run(ctx, s, h)
 }

@@ -8,20 +8,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/buerka/codex-mcp/internal/codex"
 	"github.com/buerka/codex-mcp/internal/config"
+	"github.com/buerka/codex-mcp/internal/worker"
 )
 
 type fakeRunner struct {
 	mu      sync.Mutex
-	specs   []codex.RunSpec
+	specs   []worker.RunSpec
 	delay   time.Duration
 	fail    bool
 	gate    chan struct{}
 	started chan struct{}
 }
 
-func (f *fakeRunner) Run(ctx context.Context, spec codex.RunSpec, hooks codex.Hooks) (codex.RunResult, error) {
+func (f *fakeRunner) Run(ctx context.Context, spec worker.RunSpec, hooks worker.Hooks) (worker.RunResult, error) {
 	f.mu.Lock()
 	f.specs = append(f.specs, spec)
 	f.mu.Unlock()
@@ -35,38 +35,38 @@ func (f *fakeRunner) Run(ctx context.Context, spec codex.RunSpec, hooks codex.Ho
 		select {
 		case <-f.gate:
 		case <-ctx.Done():
-			return codex.RunResult{}, ctx.Err()
+			return worker.RunResult{}, ctx.Err()
 		}
 	}
 	if f.delay > 0 {
 		select {
 		case <-time.After(f.delay):
 		case <-ctx.Done():
-			return codex.RunResult{}, ctx.Err()
+			return worker.RunResult{}, ctx.Err()
 		}
 	}
 	if f.gate != nil || f.delay > 0 {
 		select {
 		case <-ctx.Done():
-			return codex.RunResult{}, ctx.Err()
+			return worker.RunResult{}, ctx.Err()
 		default:
 		}
 	}
 	if err := os.WriteFile(spec.FinalPath, []byte("final answer"), 0600); err != nil {
-		return codex.RunResult{}, err
+		return worker.RunResult{}, err
 	}
 	if f.fail {
-		return codex.RunResult{ExitCode: 1, Failure: "boom", ThreadID: "thread-x", Events: 2}, nil
+		return worker.RunResult{ExitCode: 1, Failure: "boom", ThreadID: "thread-x", Events: 2}, nil
 	}
-	return codex.RunResult{
+	return worker.RunResult{
 		ExitCode: 0,
 		ThreadID: "thread-x",
-		Usage:    &codex.Usage{InputTokens: 10, OutputTokens: 2},
+		Usage:    &worker.Usage{InputTokens: 10, OutputTokens: 2},
 		Events:   2,
 	}, nil
 }
 
-func testManager(t *testing.T, runner codex.Runner, tweak func(*config.Config)) *Manager {
+func testManager(t *testing.T, runner worker.Runner, tweak func(*config.Config)) *Manager {
 	t.Helper()
 	cfg := config.Default()
 	cfg.JobsDir = t.TempDir()
@@ -286,4 +286,349 @@ func TestShutdownCancelsRunning(t *testing.T) {
 	if done.State != Canceled {
 		t.Fatalf("state after shutdown = %s", done.State)
 	}
+}
+
+func TestCoordinatorWrapUp(t *testing.T) {
+	f := &fakeRunner{gate: make(chan struct{})}
+	m := testManager(t, f, nil)
+	s, e := m.Submit(Request{Mode: "build", Scope: "coordinator", Prompt: "test", Cwd: t.TempDir(), Timeout: 50 * time.Millisecond})
+	if e != nil {
+		t.Fatal(e)
+	}
+	for until := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, e := os.Stat(filepath.Join(s.Paths.Dir, "wrap-up")); e == nil {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatal("no wrap-up")
+		}
+	}
+	if _, e = m.Control(s.ID, s.UID, 30, ""); e == nil {
+		t.Fatal("extended during wrap-up")
+	}
+	close(f.gate)
+	end, _ := m.Wait(t.Context(), s.ID, time.Second)
+	if end.State != TimedOut || end.FinalBytes == 0 {
+		t.Fatal(end)
+	}
+}
+
+func TestSlotAcquiredOnStartNotSubmit(t *testing.T) {
+	dir := t.TempDir()
+	gate := make(chan struct{})
+	started := make(chan struct{}, 2)
+	m := testManager(t, &fakeRunner{gate: gate, started: started}, func(cfg *config.Config) {
+		cfg.MaxConcurrency = 4
+	})
+
+	var mu sync.Mutex
+	acquires := 0
+	acquire := func() (*os.File, error) {
+		mu.Lock()
+		acquires++
+		mu.Unlock()
+		return nil, nil
+	}
+
+	// Both jobs write to the same cwd. Job 2 must wait on cwd mutex and NOT
+	// call AcquireSlot while queued behind Job 1.
+	first, err := m.Submit(Request{
+		AcquireSlot: acquire,
+		Prompt:      "one",
+		Cwd:         dir,
+		Sandbox:     "workspace-write",
+		Timeout:     time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+
+	second, err := m.Submit(Request{
+		AcquireSlot: acquire,
+		Prompt:      "two",
+		Cwd:         dir,
+		Sandbox:     "workspace-write",
+		Timeout:     time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Submit a third job on an unrelated cwd with its own non-blocking runner.
+	// When job 3 finishes, the scheduler has guaranteedly scanned past queued job 2.
+	third, err := m.Submit(Request{
+		AcquireSlot: acquire,
+		Runner:      &fakeRunner{},
+		Prompt:      "three",
+		Cwd:         t.TempDir(),
+		Sandbox:     "workspace-write",
+		Timeout:     time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if end, ok := m.Wait(context.Background(), third.ID, 2*time.Second); !ok || end.State != Succeeded {
+		t.Fatalf("third = %+v", end)
+	}
+
+	mu.Lock()
+	got := acquires
+	mu.Unlock()
+	if got != 2 {
+		t.Fatalf("acquires while job 2 queued on same cwd = %d, want 2 (job 1 + job 3 only)", got)
+	}
+
+	close(gate)
+	if end, ok := m.Wait(context.Background(), first.ID, 2*time.Second); !ok || end.State != Succeeded {
+		t.Fatalf("first = %+v", end)
+	}
+	if end, ok := m.Wait(context.Background(), second.ID, 2*time.Second); !ok || end.State != Succeeded {
+		t.Fatalf("second = %+v", end)
+	}
+	mu.Lock()
+	got = acquires
+	mu.Unlock()
+	if got != 3 {
+		t.Fatalf("total acquires = %d, want 3", got)
+	}
+}
+
+func TestSlotBusyPoolDoesNotBlockOtherPool(t *testing.T) {
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	m := testManager(t, &fakeRunner{}, func(cfg *config.Config) {
+		cfg.MaxConcurrency = 4
+	})
+
+	var mu sync.Mutex
+	poolABusy := true
+
+	jobA, err := m.Submit(Request{
+		AcquireSlot: func() (*os.File, error) {
+			mu.Lock()
+			busy := poolABusy
+			mu.Unlock()
+			if busy {
+				return nil, ErrSlotBusy
+			}
+			return nil, nil
+		},
+		Prompt:  "pool A",
+		Cwd:     dirA,
+		Sandbox: "workspace-write",
+		Timeout: time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	jobB, err := m.Submit(Request{
+		AcquireSlot: func() (*os.File, error) { return nil, nil },
+		Prompt:      "pool B",
+		Cwd:         dirB,
+		Sandbox:     "workspace-write",
+		Timeout:     time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Job B on free pool must finish immediately even while Job A's pool is busy.
+	endB, ok := m.Wait(context.Background(), jobB.ID, 2*time.Second)
+	if !ok || endB.State != Succeeded {
+		t.Fatalf("jobB blocked by jobA's busy pool: %+v", endB)
+	}
+	snapA, _ := m.Snapshot(jobA.ID)
+	if snapA.State != Queued {
+		t.Fatalf("jobA state = %s, want queued while pool A busy", snapA.State)
+	}
+
+	// Release pool A and verify Job A starts and completes promptly.
+	mu.Lock()
+	poolABusy = false
+	mu.Unlock()
+	endA, ok := m.Wait(context.Background(), jobA.ID, 2*time.Second)
+	if !ok || endA.State != Succeeded {
+		t.Fatalf("jobA did not recover after pool A freed: %+v", endA)
+	}
+}
+
+func TestDAGDependsOnParallelUnlockAndNoEarlySlot(t *testing.T) {
+	upstreamGate := make(chan struct{})
+	upstreamStarted := make(chan struct{}, 1)
+	downstreamStarted := make(chan string, 2)
+	downstreamGate := make(chan struct{})
+
+	m := testManager(t, &fakeRunner{}, func(cfg *config.Config) {
+		cfg.MaxConcurrency = 4
+		cfg.QueueLimit = 8
+	})
+
+	var mu sync.Mutex
+	downAcquires := 0
+	downAcquire := func() (*os.File, error) {
+		mu.Lock()
+		downAcquires++
+		mu.Unlock()
+		return nil, nil
+	}
+
+	upstream, err := m.Submit(Request{
+		Runner:  &fakeRunner{gate: upstreamGate, started: upstreamStarted},
+		Mode:    "build",
+		Scope:   "leaf",
+		Prompt:  "lock interface",
+		Cwd:     t.TempDir(),
+		Sandbox: "workspace-write",
+		Timeout: time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-upstreamStarted
+
+	downRunner := func(name string) worker.Runner {
+		return runnerFunc(func(ctx context.Context, spec worker.RunSpec, _ worker.Hooks) (worker.RunResult, error) {
+			downstreamStarted <- name
+			<-downstreamGate
+			_ = os.WriteFile(spec.FinalPath, []byte("done "+name), 0600)
+			return worker.RunResult{ExitCode: 0}, nil
+		})
+	}
+
+	d1, err := m.Submit(Request{
+		AcquireSlot: downAcquire,
+		Runner:      downRunner("d1"),
+		Mode:        "build",
+		Scope:       "leaf",
+		DependsOn:   []string{upstream.ID},
+		Prompt:      "module A",
+		Cwd:         t.TempDir(),
+		Sandbox:     "workspace-write",
+		Timeout:     time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d2, err := m.Submit(Request{
+		AcquireSlot: downAcquire,
+		Runner:      downRunner("d2"),
+		Mode:        "build",
+		Scope:       "leaf",
+		DependsOn:   []string{upstream.ID},
+		Prompt:      "module B",
+		Cwd:         t.TempDir(),
+		Sandbox:     "workspace-write",
+		Timeout:     time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Unrelated job runs to prove scheduler scanned queue while d1 & d2 remained blocked.
+	probe, err := m.Submit(Request{
+		Prompt:  "independent",
+		Cwd:     t.TempDir(),
+		Sandbox: "read-only",
+		Timeout: time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if end, ok := m.Wait(context.Background(), probe.ID, 2*time.Second); !ok || end.State != Succeeded {
+		t.Fatalf("probe = %+v", end)
+	}
+	mu.Lock()
+	early := downAcquires
+	mu.Unlock()
+	if early != 0 {
+		t.Fatalf("blocked downstream acquired %d slots before upstream finished", early)
+	}
+
+	// Finish upstream -> both d1 and d2 must start in parallel immediately.
+	close(upstreamGate)
+	for i := 0; i < 2; i++ {
+		select {
+		case <-downstreamStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("only %d/2 downstream jobs unlocked in parallel", i)
+		}
+	}
+	close(downstreamGate)
+	for _, id := range []string{d1.ID, d2.ID} {
+		if end, ok := m.Wait(context.Background(), id, 2*time.Second); !ok || end.State != Succeeded {
+			t.Fatalf("downstream %s = %+v", id, end)
+		}
+	}
+}
+
+func TestDAGUpstreamFailureCascadesCancel(t *testing.T) {
+	gate := make(chan struct{})
+	started := make(chan struct{}, 1)
+	m := testManager(t, &fakeRunner{}, func(cfg *config.Config) {
+		cfg.MaxConcurrency = 4
+		cfg.QueueLimit = 8
+	})
+
+	if _, err := m.Submit(Request{DependsOn: []string{"build-999"}, Prompt: "bad", Cwd: t.TempDir()}); err == nil {
+		t.Fatal("unknown dependency accepted")
+	}
+
+	up, err := m.Submit(Request{
+		Runner:  &fakeRunner{gate: gate, started: started, fail: true},
+		Mode:    "build",
+		Scope:   "leaf",
+		Prompt:  "fail upstream",
+		Cwd:     t.TempDir(),
+		Timeout: time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-started
+
+	mid, err := m.Submit(Request{
+		DependsOn: []string{up.ID},
+		Mode:      "build",
+		Scope:     "leaf",
+		Prompt:    "middle",
+		Cwd:       t.TempDir(),
+		Timeout:   time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := m.Submit(Request{
+		DependsOn: []string{mid.ID},
+		Mode:      "verify",
+		Scope:     "leaf",
+		Prompt:    "downstream verify",
+		Cwd:       t.TempDir(),
+		Timeout:   time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	close(gate)
+	if end, ok := m.Wait(context.Background(), up.ID, 2*time.Second); !ok || end.State != Failed {
+		t.Fatalf("upstream = %+v, want failed", end)
+	}
+	for _, id := range []string{mid.ID, leaf.ID} {
+		end, ok := m.Wait(context.Background(), id, 2*time.Second)
+		if !ok || end.State != Canceled || end.Failure == "" {
+			t.Fatalf("downstream %s = %+v, want cascade canceled with reason", id, end)
+		}
+	}
+	// Submitting against an already-failed upstream must fail fast at admission.
+	if _, err := m.Submit(Request{DependsOn: []string{up.ID}, Prompt: "late", Cwd: t.TempDir()}); err == nil {
+		t.Fatal("already-failed dependency accepted")
+	}
+}
+
+type runnerFunc func(ctx context.Context, spec worker.RunSpec, hooks worker.Hooks) (worker.RunResult, error)
+
+func (f runnerFunc) Run(ctx context.Context, spec worker.RunSpec, hooks worker.Hooks) (worker.RunResult, error) {
+	return f(ctx, spec, hooks)
 }

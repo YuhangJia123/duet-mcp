@@ -5,11 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/buerka/codex-mcp/internal/codex"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"time"
 )
 
@@ -53,9 +51,14 @@ func adapter(home, host string) (hostBridge, error) {
 		Stops    map[string]string `json:"stop_only"`
 		Adapters map[string]string `json:"adapters"`
 	}
-	e := readJSON(filepath.Join(home, "handoff.json"), &c)
+	b, e := os.ReadFile(filepath.Join(home, "handoff.json"))
 	if e != nil && !os.IsNotExist(e) {
 		return nil, e
+	}
+	if e == nil {
+		if e = json.Unmarshal(b, &c); e != nil {
+			return nil, e
+		}
 	}
 	path, ok := c.Adapters[host]
 	stop, limited := c.Stops[host]
@@ -80,38 +83,4 @@ func adapter(home, host string) (hostBridge, error) {
 		return stopOnly{executable(path)}, nil
 	}
 	return executable(path), nil
-}
-
-// Probe only on fallback events. No project data or original prompt is sent.
-func probeCLI(ctx context.Context, home, model string, ignore bool) bool {
-	h, e := readHost(home)
-	if e != nil {
-		return false
-	}
-	bin, e := codex.Locate(h.CLI)
-	if e != nil {
-		return false
-	}
-	dir, e := os.MkdirTemp("", "duet-probe-")
-	if e != nil {
-		return false
-	}
-	defer os.RemoveAll(dir)
-	out := filepath.Join(dir, "final")
-	args := []string{"-c", "mcp_servers={}", "-c", "features.multi_agent=false", "-c", "features.plugins=false", "exec", "--ephemeral", "--skip-git-repo-check", "-s", "read-only", "-o", out}
-	if ignore {
-		args = append(args, "--ignore-user-config")
-	}
-	if model != "" {
-		args = append(args, "-m", model)
-	}
-	cmd := exec.CommandContext(ctx, bin, append(args, "-")...)
-	cmd.Dir = dir
-	cmd.Stdin = strings.NewReader("Reply only OK. Do not use tools.")
-	cmd.WaitDelay = time.Second
-	if cmd.Run() != nil {
-		return false
-	}
-	b, e := os.ReadFile(out)
-	return e == nil && strings.TrimSpace(string(b)) == "OK"
 }

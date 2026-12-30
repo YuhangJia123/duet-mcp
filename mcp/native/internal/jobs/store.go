@@ -1,12 +1,42 @@
 package jobs
 
 import (
+	"bufio"
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// ReadThreadID extracts the thread_id from a job's events.jsonl if present.
+func ReadThreadID(eventsPath string) string {
+	f, err := os.Open(eventsPath)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	br := bufio.NewReaderSize(f, 16*1024)
+	for i := 0; i < 64; i++ {
+		line, err := br.ReadBytes('\n')
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) > 0 && len(trimmed) <= 1<<20 {
+			var ev struct {
+				Type     string `json:"type"`
+				ThreadID string `json:"thread_id"`
+			}
+			if json.Unmarshal(trimmed, &ev) == nil && ev.Type == "thread.started" && ev.ThreadID != "" {
+				return ev.ThreadID
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	return ""
+}
 
 func fileSize(path string) int64 {
 	info, err := os.Stat(path)
@@ -37,7 +67,7 @@ func scanNext(dir string) (int, error) {
 
 func jobNumber(name string) (int, bool) {
 	prefix, num, ok := strings.Cut(name, "-")
-	if !ok || (prefix != "cx" && prefix != "dev" && prefix != "audit" && prefix != "impl" && prefix != "research") {
+	if !ok || (prefix != "cx" && prefix != "build" && prefix != "verify") {
 		return 0, false
 	}
 	n, err := strconv.Atoi(num)

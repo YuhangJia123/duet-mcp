@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"github.com/buerka/codex-mcp/internal/codex"
+	"github.com/buerka/codex-mcp/internal/backends/codex"
 	"github.com/buerka/codex-mcp/internal/config"
 	"github.com/buerka/codex-mcp/internal/jobs"
 	"github.com/buerka/codex-mcp/internal/modules"
@@ -48,13 +48,15 @@ func TestRecovery(t *testing.T) {
 			os.WriteFile(filepath.Join(dir, "new"), []byte("before"), 0600)
 			cfg := config.Default()
 			cfg.JobsDir = filepath.Join(home, "jobs")
-			mgr, e := jobs.New(cfg, &codex.ExecRunner{Bin: fakeCodex})
+			backend := &codex.ExecRunner{Bin: fakeCodex}
+			mgr, e := jobs.New(cfg, backend)
 			if e != nil {
 				t.Fatal(e)
 			}
 			defer mgr.Shutdown(ctx)
 			pol, _ := policy.New("", false)
 			a := newApp(cfg, mgr, pol)
+			a.backend = backend
 			a.home = home
 			a.route = "direct"
 			if kind == "review" {

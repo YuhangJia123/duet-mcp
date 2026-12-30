@@ -79,7 +79,7 @@ func HeadTail(path string, max int, id string) (string, error) {
 		return "", err
 	}
 	omitted := size - int64(headN+tailN)
-	return fmt.Sprintf("%s\n...[%d bytes omitted; fetch with codex_output id=%s offset=%d]...\n%s",
+	return fmt.Sprintf("%s\n...[%d bytes omitted; fetch with duet_output id=%s offset=%d]...\n%s",
 		head, omitted, id, headN, tail), nil
 }
 

@@ -3,4 +3,5 @@ __pycache__/
 *.pyc
 state/
 host.json
+duet.json
 .DS_Store

@@ -2,10 +2,11 @@ package jobs
 
 import (
 	"context"
+	"os"
 	"time"
 
-	"github.com/buerka/codex-mcp/internal/codex"
 	"github.com/buerka/codex-mcp/internal/proc"
+	"github.com/buerka/codex-mcp/internal/worker"
 )
 
 // Paths are the per-job artifact files.
@@ -18,11 +19,15 @@ type Paths struct {
 }
 
 type job struct {
-	id, uid   string
+	slot        *os.File
+	acquireSlot func() (*os.File, error)
+	runner      worker.Runner
+	dependsOn   []string
+	id, uid     string
 	timer     *time.Timer
 	sent      int
 	state     State
-	spec      codex.RunSpec
+	spec      worker.RunSpec
 	timeout   time.Duration
 	usedJSON  bool
 	paths     Paths
@@ -31,7 +36,7 @@ type job struct {
 	finished  time.Time
 	exitCode  int
 	threadID  string
-	usage     *codex.Usage
+	usage     *worker.Usage
 	failure   string
 	errMsg    string
 	events    int
@@ -39,16 +44,30 @@ type job struct {
 	cancelFn  context.CancelFunc
 	cancelReq bool
 	timedOut  bool
+	wrapping  bool
 	terminate bool
 	grace     time.Duration
 	done      chan struct{}
 }
 
+func (j *job) releaseSlot() {
+	if j.slot != nil {
+		j.slot.Close()
+		j.slot = nil
+	}
+}
+
+func (j *job) complete() {
+	j.releaseSlot()
+	close(j.done)
+}
 func (j *job) terminal() bool { return j.state.Terminal() }
 
 // Snapshot is a race-free view of a job.
 type Snapshot struct {
 	ID, UID         string
+	Mode, Scope     string
+	DependsOn       []string
 	Sent            int
 	State           State
 	Cwd             string
@@ -56,7 +75,7 @@ type Snapshot struct {
 	Model           string
 	ThreadID        string
 	ExitCode        int
-	Usage           *codex.Usage
+	Usage           *worker.Usage
 	Failure         string
 	Err             string
 	Created         time.Time

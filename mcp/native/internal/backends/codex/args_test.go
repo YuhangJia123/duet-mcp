@@ -3,10 +3,12 @@ package codex
 import (
 	"reflect"
 	"testing"
+
+	"github.com/buerka/codex-mcp/internal/worker"
 )
 
 func TestBuildArgsNewWorkspaceWrite(t *testing.T) {
-	args := BuildArgs(RunSpec{
+	args := BuildArgs(worker.RunSpec{
 		Prompt:    "fix it",
 		Cwd:       "/repo",
 		Sandbox:   "workspace-write",
@@ -37,7 +39,7 @@ func TestBuildArgsNewWorkspaceWrite(t *testing.T) {
 }
 
 func TestBuildArgsNewReadOnly(t *testing.T) {
-	args := BuildArgs(RunSpec{Cwd: "/repo", Sandbox: "read-only", Network: true, FinalPath: "/f"})
+	args := BuildArgs(worker.RunSpec{Cwd: "/repo", Sandbox: "read-only", Network: true, FinalPath: "/f"})
 	if !containsPair(args, "-s", "read-only") {
 		t.Fatalf("missing read-only sandbox: %v", args)
 	}
@@ -47,14 +49,14 @@ func TestBuildArgsNewReadOnly(t *testing.T) {
 }
 
 func TestBuildArgsFullAccess(t *testing.T) {
-	args := BuildArgs(RunSpec{Cwd: "/repo", Sandbox: "danger-full-access", FinalPath: "/f"})
+	args := BuildArgs(worker.RunSpec{Cwd: "/repo", Sandbox: "danger-full-access", FinalPath: "/f"})
 	if !contains(args, "--dangerously-bypass-approvals-and-sandbox") {
 		t.Fatalf("missing yolo flag: %v", args)
 	}
 }
 
 func TestBuildArgsResume(t *testing.T) {
-	args := BuildArgs(RunSpec{
+	args := BuildArgs(worker.RunSpec{
 		Cwd:       "/repo",
 		Sandbox:   "workspace-write",
 		Network:   false,
@@ -97,7 +99,7 @@ func TestBuildArgsResume(t *testing.T) {
 }
 
 func TestBuildArgsDeterministic(t *testing.T) {
-	spec := RunSpec{Cwd: "/repo", Sandbox: "workspace-write", FinalPath: "/f", AddDirs: []string{"/a", "/b"}}
+	spec := worker.RunSpec{Cwd: "/repo", Sandbox: "workspace-write", FinalPath: "/f", AddDirs: []string{"/a", "/b"}}
 	first := BuildArgs(spec)
 	second := BuildArgs(spec)
 	if !reflect.DeepEqual(first, second) {
@@ -105,6 +107,44 @@ func TestBuildArgsDeterministic(t *testing.T) {
 	}
 	if !containsPair(first, "--add-dir", "/a") || !containsPair(first, "--add-dir", "/b") {
 		t.Fatalf("missing add-dir flags: %v", first)
+	}
+}
+
+func TestBuildManagedFlags(t *testing.T) {
+	spec := worker.RunSpec{
+		Managed:      true,
+		Instructions: "stay clean",
+		Effort:       "high",
+		EnableHooks:  true,
+		MCPServers: []worker.MCPServer{{
+			Name:           "duet_tasks",
+			Command:        "/bin/duet",
+			Args:           []string{"child", "/tmp/ep"},
+			Env:            map[string]string{"B": "2", "A": "1"},
+			Enabled:        true,
+			ToolTimeoutSec: 150,
+		}},
+	}
+	flags := BuildManagedFlags(spec, "/bin/duet")
+	for _, want := range []string{
+		"features.multi_agent=false",
+		"features.plugins=false",
+		"mcp_servers={}",
+		`mcp_servers.duet_tasks.command="/bin/duet"`,
+		`mcp_servers.duet_tasks.args=["child","/tmp/ep"]`,
+		"mcp_servers.duet_tasks.enabled=true",
+		"mcp_servers.duet_tasks.tool_timeout_sec=150",
+		`mcp_servers.duet_tasks.env.A="1"`,
+		`mcp_servers.duet_tasks.env.B="2"`,
+		`developer_instructions="stay clean"`,
+		`model_reasoning_effort="high"`,
+	} {
+		if !containsPair(flags, "-c", want) {
+			t.Fatalf("missing -c %s in %v", want, flags)
+		}
+	}
+	if !reflect.DeepEqual(flags, BuildManagedFlags(spec, "/bin/duet")) {
+		t.Fatalf("managed flags not deterministic")
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/buerka/codex-mcp/internal/output"
+	"github.com/buerka/codex-mcp/internal/worker"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"os"
 	"strings"
@@ -74,7 +75,9 @@ func (t *outputTail) String() string {
 	return string(t.buf)
 }
 
-func Flags(c Config, cwd string, ids []int, parent *GrantContext) ([]string, error) {
+// MCPServer builds a CLI-agnostic MCP server descriptor for authorized GPU
+// testing. Returns nil when no GPU IDs are requested.
+func MCPServer(c Config, cwd string, ids []int, parent *GrantContext) (*worker.MCPServer, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -90,17 +93,19 @@ func Flags(c Config, cwd string, ids []int, parent *GrantContext) ([]string, err
 	if err != nil {
 		return nil, err
 	}
-	encode := func(v string) string { b, _ := json.Marshal(v); return string(b) }
-	flags := []string{
-		"-c", "mcp_servers.duet_gpu.command=" + encode(exe),
-		"-c", `mcp_servers.duet_gpu.args=["gpu-mcp"]`,
-		"-c", "mcp_servers.duet_gpu.env.DUET_GPU_CONTEXT=" + encode(string(data)),
-		"-c", "mcp_servers.duet_gpu.tool_timeout_sec=2147483647",
+	env := map[string]string{
+		"DUET_GPU_CONTEXT": string(data),
 	}
 	if home := os.Getenv("DUET_HOME"); home != "" {
-		flags = append(flags, "-c", "mcp_servers.duet_gpu.env.DUET_HOME="+encode(home))
+		env["DUET_HOME"] = home
 	}
-	return flags, nil
+	return &worker.MCPServer{
+		Name:           "duet_gpu",
+		Command:        exe,
+		Args:           []string{"gpu-mcp"},
+		Env:            env,
+		ToolTimeoutSec: 2147483647,
+	}, nil
 }
 
 func Start(ctx context.Context, c Config) error {

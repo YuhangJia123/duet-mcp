@@ -178,6 +178,7 @@ func TestAutoStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	proxy.Wait()
+	t.Setenv("CODEX_MCP_PARENT_PID", "changed")
 	b := connect()
 	defer b.Close()
 	if query(b) != pid {

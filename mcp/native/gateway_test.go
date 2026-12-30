@@ -2,39 +2,46 @@ package main
 
 import (
 	"context"
-	"github.com/buerka/codex-mcp/internal/codex"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/buerka/codex-mcp/internal/backends/codex"
 	"github.com/buerka/codex-mcp/internal/config"
 	"github.com/buerka/codex-mcp/internal/jobs"
 	"github.com/buerka/codex-mcp/internal/policy"
 	"github.com/buerka/codex-mcp/internal/session"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"path/filepath"
-	"strings"
-	"testing"
-	"time"
 )
 
 func TestSharedSkill(t *testing.T) {
 	var prev string
-	for _, host := range []string{"codex", "antigravity"} {
+	for _, host := range []string{"codex", "antigravity", "codex-mcp"} {
 		var b strings.Builder
 		if e := renderSkill(host, &b); e != nil {
 			t.Fatal(e)
 		}
 		_, body, _ := strings.Cut(b.String(), "## 共同规则")
 		common, adapter, ok := strings.Cut(body, "## 工具接入")
-		if !ok || strings.Count(common, "### ") != 4 || prev != "" && prev != common || strings.Contains(common, "codex_run") || strings.Contains(adapter, "spawn_agent") != (host == "codex") {
-			t.Fatal(host)
+		if !ok || strings.Count(common, "### ") != 4 || prev != "" && prev != common || strings.Contains(common, "codex_run") || strings.Contains(common, "duet_run") || strings.Contains(adapter, "spawn_agent") != (host == "codex") {
+			t.Fatalf("host=%s common=%q adapter=%q", host, common, adapter)
 		}
 		prev = common
 	}
 }
+
 func TestModeTree(t *testing.T) {
 	for _, tc := range []struct {
 		mode, id, sub string
 		ro            bool
-	}{{"开发", "dev-1", "实现", false}, {"开发", "dev-1", "调研", true}, {"审计", "audit-1", "实现", false}} {
-		t.Run(tc.mode+tc.sub, func(t *testing.T) {
+	}{
+		{"build", "build-1", "build", false},
+		{"build", "build-1", "verify", true},
+		{"verify", "verify-1", "build", false},
+	} {
+		t.Run(tc.mode+"_"+tc.sub, func(t *testing.T) {
 			home, _ := filepath.EvalSymlinks(t.TempDir())
 			cwd, _ := filepath.EvalSymlinks(t.TempDir())
 			t.Setenv("FAKE_CODEX_SCENARIO", "sleep")
@@ -42,12 +49,20 @@ func TestModeTree(t *testing.T) {
 			cfg := config.Default()
 			cfg.JobsDir = filepath.Join(home, "jobs")
 			cfg.CodexBin = fakeCodex
+			cfg.MaxConcurrency = 8
 			pol, _ := policy.New("", false)
 			a := newApp(cfg, nil, pol)
 			a.home = home
 			a.route = "antigravity"
-			a.hierarchy = &hierarchy{capacity: 1}
-			mgr, e := jobs.New(cfg, &coordinator{&codex.ExecRunner{Bin: fakeCodex}, a})
+			a.duetCfg = DuetConfig{
+				Providers: map[string]ProviderConfig{
+					"codex-primary": {Backend: "codex", CLI: fakeCodex, MaxConcurrency: 6},
+				},
+				DefaultProvider: "codex-primary",
+				CoordinatorKeep: 200,
+			}
+			a.hierarchy = &hierarchy{}
+			mgr, e := jobs.New(cfg, &coordinator{base: &codex.ExecRunner{Bin: fakeCodex}, a: a})
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -62,6 +77,9 @@ func TestModeTree(t *testing.T) {
 			s, ok := mgr.Snapshot(tc.id)
 			if !ok {
 				t.Fatal(mgr.List(3, ""))
+			}
+			if s.Scope != "coordinator" || s.Mode != tc.mode {
+				t.Fatalf("unexpected snapshot mode/scope: %+v", s)
 			}
 			var cs *mcp.ClientSession
 			for i := 0; i < 200; i++ {
@@ -86,25 +104,24 @@ func TestModeTree(t *testing.T) {
 			}
 			v, _ := a.trees.Load(s.UID)
 			child := v.(*App)
-			if _, _, e = child.assign(ctx, nil, q); e == nil {
-				t.Fatal("recursive")
+			// Child gateway must reject scope=coordinator (hard 2-level cap).
+			if _, _, e = child.assign(ctx, nil, Assignment{Mode: "build", Scope: "coordinator", Cwd: cwd, Prompt: "test"}); e == nil {
+				t.Fatal("recursive coordinator allowed")
 			}
-			q.Mode = "实现"
-			q.ReadOnly = false
+			// Read-only parent must reject writable build leaf.
 			if tc.ro {
-				if _, _, e = child.assign(ctx, nil, q); e == nil {
-					t.Fatal("write")
+				if _, _, e = child.assign(ctx, nil, Assignment{Mode: "build", Scope: "leaf", Cwd: cwd, Prompt: "test"}); e == nil {
+					t.Fatal("writable child allowed under read-only parent")
 				}
 			}
+			// Unlimited timeout must be rejected for child leaves.
 			zero := int64(0)
-			q.Mode = tc.sub
-			q.Timeout = &zero
-			if _, _, e = child.assign(ctx, nil, q); e == nil {
-				t.Fatal("unlimited child")
+			if _, _, e = child.assign(ctx, nil, Assignment{Mode: tc.sub, Scope: "leaf", Cwd: cwd, Prompt: "test", Timeout: &zero}); e == nil {
+				t.Fatal("unlimited child allowed")
 			}
-			callText(t, cs, "codex_run", map[string]any{"mode": tc.sub, "cwd": cwd, "prompt": "test"})
+			callText(t, cs, "duet_run", map[string]any{"mode": tc.sub, "scope": "leaf", "cwd": cwd, "prompt": "test"})
 			row := child.mgr.List(1, "")[0]
-			if (tc.mode == "审计") != (filepath.Dir(row.Cwd) == s.Paths.Dir) || tc.ro != (row.Sandbox == "read-only") {
+			if (tc.mode == "verify") != (filepath.Dir(row.Cwd) == s.Paths.Dir) || tc.ro != (row.Sandbox == "read-only") {
 				t.Fatal(row)
 			}
 			r, _, e := a.report(ctx, nil, Report{Job: s.ID, Section: "tree"})
@@ -128,27 +145,55 @@ func TestModeTree(t *testing.T) {
 				if err != nil || strings.Contains(out.Content[0].(*mcp.TextContent).Text, "#1 ") || !strings.Contains(out.Content[0].(*mcp.TextContent).Text, "#2 ") {
 					t.Fatal(out, err)
 				}
-				q.Timeout = nil
-				if _, _, err := child.assign(ctx, nil, q); err == nil || !strings.Contains(err.Error(), "BUSY") {
-					t.Fatal(err)
+				if !strings.Contains(child.log.resume(), "已核对") {
+					t.Fatal("missing resumption summary")
 				}
 				if _, _, err := child.listenChildren(ctx, nil, listenQuery{[]string{"child." + row.ID + ".bad"}}); err == nil {
 					t.Fatal("wrong uid")
 				}
+				// Verify the legacy hardcoded cap of 3 per coordinator is gone:
+				// 4 concurrent read-only leaves run simultaneously on a 6-slot provider pool.
+				childReq := Assignment{Mode: tc.sub, Scope: "leaf", Cwd: cwd, Prompt: "test"}
+				var extraIDs []string
+				for i := 0; i < 3; i++ {
+					if _, _, err := child.assign(ctx, nil, childReq); err != nil {
+						t.Fatalf("child %d rejected (hardcoded 3 cap leak?): %v", i+2, err)
+					}
+					extraIDs = append(extraIDs, child.mgr.List(1, "")[0].ID)
+				}
+				if got := child.mgr.Activity(); got != 4 {
+					t.Fatalf("active children = %d, want 4", got)
+				}
+				for _, id := range extraIDs {
+					if _, err := child.mgr.Cancel(id, time.Second); err != nil {
+						t.Fatal(err)
+					}
+				}
 				for i := 0; i < 13; i++ {
-					j := child.mgr.List(1, "")[0]
-					ticket := "child." + j.ID + "." + j.UID
+					var cur jobs.Snapshot
+					found := false
+					for _, cand := range child.mgr.List(20, "") {
+						if !cand.Terminal() {
+							cur = cand
+							found = true
+							break
+						}
+					}
+					if !found {
+						t.Fatalf("no active child at iter %d", i)
+					}
+					ticket := "child." + cur.ID + "." + cur.UID
 					if !strings.Contains(callText(t, cs, "work_log", map[string]any{"action": "children"}), ticket) {
 						t.Fatal(ticket)
 					}
-					if _, err := child.mgr.Cancel(j.ID, time.Second); err != nil {
+					if _, err := child.mgr.Cancel(cur.ID, time.Second); err != nil {
 						t.Fatal(err)
 					}
 					msg := callText(t, cs, "listen", map[string]any{"tickets": []string{ticket}})
 					if !strings.Contains(msg, "received="+ticket) {
 						t.Fatal(msg)
 					}
-					if _, _, err := child.assign(ctx, nil, q); err != nil {
+					if _, _, err := child.assign(ctx, nil, childReq); err != nil {
 						t.Fatal(i, err)
 					}
 				}
@@ -160,6 +205,99 @@ func TestModeTree(t *testing.T) {
 			end, _ := mgr.Wait(ctx, s.ID, 6*time.Second)
 			if !end.Terminal() || !child.mgr.List(1, "")[0].Terminal() {
 				t.Fatal(end)
+			}
+		})
+	}
+}
+
+func TestDirectLeafDispatchCollapsesToOneLevel(t *testing.T) {
+	home, _ := filepath.EvalSymlinks(t.TempDir())
+	cwd, _ := filepath.EvalSymlinks(t.TempDir())
+	t.Setenv("FAKE_CODEX_SCENARIO", "success")
+	cfg := config.Default()
+	cfg.JobsDir = filepath.Join(home, "jobs")
+	cfg.MaxConcurrency = 4
+	pol, _ := policy.New("", false)
+	a := newApp(cfg, nil, pol)
+	a.home = home
+	a.route = "antigravity"
+	a.duetCfg = DuetConfig{
+		Providers: map[string]ProviderConfig{
+			"codex-primary": {Backend: "codex", CLI: fakeCodex, MaxConcurrency: 4},
+		},
+		DefaultProvider: "codex-primary",
+		CoordinatorKeep: 200,
+	}
+	a.hierarchy = &hierarchy{}
+	mgr, e := jobs.New(cfg, &coordinator{base: &codex.ExecRunner{Bin: fakeCodex}, a: a})
+	if e != nil {
+		t.Fatal(e)
+	}
+	a.mgr = mgr
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	defer mgr.Shutdown(ctx)
+
+	res, _, err := a.assign(ctx, nil, Assignment{
+		Mode:   "verify",
+		Scope:  "leaf",
+		Cwd:    cwd,
+		Prompt: "quick check",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	txt := res.Content[0].(*mcp.TextContent).Text
+	if !strings.Contains(txt, "scope=leaf") {
+		t.Fatalf("missing scope=leaf in response: %q", txt)
+	}
+	s, ok := mgr.Wait(ctx, "verify-1", 5*time.Second)
+	if !ok || s.State != jobs.Succeeded {
+		t.Fatalf("leaf failed: %+v", s)
+	}
+	if _, hasTree := a.trees.Load(s.UID); hasTree {
+		t.Fatal("direct leaf must not start a coordinator child server")
+	}
+	if _, _, err := a.assign(ctx, nil, Assignment{
+		Mode:   "verify",
+		Scope:  "leaf",
+		Cwd:    cwd,
+		Prompt: "resume attempt",
+		Thread: "0199f3c2-0000-7000-8000-000000000001",
+	}); err == nil {
+		t.Fatal("leaf accepted thread resume")
+	}
+}
+
+func TestReceiptGates(t *testing.T) {
+	dir := t.TempDir()
+	cases := []struct {
+		name  string
+		mode  string
+		body  string
+		want  string
+	}{
+		{"verify_pass", "verify", "【本步回归】无\nVERDICT: PASS\n", " verdict=PASS"},
+		{"verify_fail", "verify", "【验收缺口】bug\n**VERDICT: FAIL**\n", " verdict=FAIL"},
+		{"verify_incomplete", "verify", "证据不足\nVERDICT: INCOMPLETE", " verdict=INCOMPLETE"},
+		{"verify_missing", "verify", "看起来没问题", " verdict=MISSING_VERDICT"},
+		{"build_need_approval", "build", "STATUS: NEED_APPROVAL\n需要新增防御检查", " approval=NEED_APPROVAL"},
+		{"build_partial_and_approval", "build", "STATUS: PARTIAL\nSTATUS: NEED_APPROVAL\n说明", " status=PARTIAL approval=NEED_APPROVAL"},
+		{"build_clean", "build", "【完成】已改完", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(dir, tc.name+".txt")
+			if err := os.WriteFile(p, []byte(tc.body), 0600); err != nil {
+				t.Fatal(err)
+			}
+			got := receiptFlags(jobs.Snapshot{
+				State: jobs.Succeeded,
+				Mode:  tc.mode,
+				Paths: jobs.Paths{Final: p},
+			})
+			if got != tc.want {
+				t.Fatalf("receiptFlags = %q, want %q", got, tc.want)
 			}
 		})
 	}

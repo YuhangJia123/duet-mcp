@@ -26,6 +26,14 @@ type notebook struct {
 	entries []note
 	file    os.FileInfo
 }
+
+func (n *notebook) resume() string {
+	summary, _, _ := n.read("", 0, "", true)
+	text := summary.Content[0].(*mcp.TextContent).Text
+	_, body, _ := strings.Cut(text, "\n")
+	return oneLine(body, 1800)
+}
+
 type logQuery struct {
 	Action string `json:"action,omitempty"`
 	Key    string `json:"key,omitempty"`

@@ -122,8 +122,8 @@ func (c Config) Validate() error {
 	if c.Timeout <= 0 || c.Timeout > MaxTimeout {
 		return fmt.Errorf("CODEX_MCP_TIMEOUT must be between 1s and %s", MaxTimeout)
 	}
-	if c.MaxConcurrency < 1 || c.MaxConcurrency > 16 {
-		return fmt.Errorf("CODEX_MCP_MAX_CONCURRENCY must be between 1 and 16")
+	if c.MaxConcurrency < 1 || c.MaxConcurrency > 256 {
+		return fmt.Errorf("CODEX_MCP_MAX_CONCURRENCY must be between 1 and 256")
 	}
 	if c.QueueLimit < 1 || c.QueueLimit > 1024 {
 		return fmt.Errorf("CODEX_MCP_QUEUE_LIMIT must be between 1 and 1024")

@@ -22,3 +22,4 @@ func socketDir() (string, error) {
 	dir := filepath.Join(base, "Duet", "ipc")
 	return dir, os.MkdirAll(dir, 0700)
 }
+func lockBusy(err error) bool { return err == windows.ERROR_LOCK_VIOLATION }

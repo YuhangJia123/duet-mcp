@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -115,32 +114,32 @@ func compactOffset(path, id string, started time.Time) int64 {
 	return last
 }
 
-func recoverContext(dir, event, id, path string, w io.Writer) error {
+func recoverContext(dir, id, path string) string {
 	data, e := os.ReadFile(filepath.Join(dir, "compact.json"))
 	var sig compactSignal
 	if e != nil || json.Unmarshal(data, &sig) != nil || !sessionID.MatchString(id) || sig.Thread != id || !filepath.IsLocal(sig.UID) || filepath.Base(sig.UID) != sig.UID || sig.UID == "." {
-		return nil
+		return ""
 	}
 	lock, e := os.OpenFile(filepath.Join(dir, "compact.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if e != nil {
-		return nil
+		return ""
 	}
 	defer lock.Close()
 	if session.TryLock(lock) != nil {
-		return nil
+		return ""
 	}
 	var cur compactCursor
 	if prev, e := os.ReadFile(filepath.Join(dir, "recovered.json")); e == nil {
 		if json.Unmarshal(prev, &cur) != nil {
-			return nil
+			return ""
 		}
 	} else if !os.IsNotExist(e) {
-		return nil
+		return ""
 	}
 	offset := compactOffset(path, id, sig.Started)
 	fromEvent, fromRollout := sig.Count > cur.Count, offset > cur.Offset
 	if !fromEvent && !fromRollout {
-		return nil
+		return ""
 	}
 	next := compactCursor{Count: max(cur.Count, sig.Count), Offset: max(cur.Offset, offset)}
 	if fromEvent != fromRollout {
@@ -150,7 +149,7 @@ func recoverContext(dir, event, id, path string, w io.Writer) error {
 		}
 		if cur.Await == source && time.Now().Before(cur.Until) {
 			_ = saveRecovery(dir, "recovered.json", next)
-			return nil
+			return ""
 		}
 		next.Await = other
 		next.Until = time.Now().Add(5 * time.Second)
@@ -158,7 +157,7 @@ func recoverContext(dir, event, id, path string, w io.Writer) error {
 	// Fail open on temporary transport errors. Retry on the next tool call.
 	conn, e := session.Dial(filepath.Join(dir, sig.UID))
 	if e != nil {
-		return nil
+		return ""
 	}
 	defer conn.Close()
 	deadline := time.Now().Add(time.Second)
@@ -167,20 +166,17 @@ func recoverContext(dir, event, id, path string, w io.Writer) error {
 	defer cancel()
 	cs, e := mcp.NewClient(&mcp.Implementation{Name: "recovery", Version: "1"}, nil).Connect(ctx, &mcp.IOTransport{Reader: conn, Writer: conn}, nil)
 	if e != nil {
-		return nil
+		return ""
 	}
 	defer cs.Close()
 	res, e := cs.CallTool(ctx, &mcp.CallToolParams{Name: "work_log", Arguments: map[string]any{"action": "overview"}})
 	if e != nil || res.IsError || len(res.Content) == 0 {
-		return nil
+		return ""
 	}
 	hint, ok := res.Content[0].(*mcp.TextContent)
 	if !ok || !strings.HasPrefix(hint.Text, "uid="+sig.UID+" ") {
-		return nil
-	}
-	if e = json.NewEncoder(w).Encode(map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": event, "additionalContext": hint.Text}}); e != nil {
-		return e
+		return ""
 	}
 	_ = saveRecovery(dir, "recovered.json", next)
-	return nil
+	return hint.Text
 }

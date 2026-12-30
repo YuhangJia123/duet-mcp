@@ -20,7 +20,7 @@ func Research(conda string, args []string, out io.Writer) error {
 		return errors.New("usage: duet research envs")
 	}
 	if !filepath.IsAbs(conda) {
-		return errors.New("configure an absolute conda path in host.json")
+		return errors.New("configure an absolute conda path in duet.json")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()

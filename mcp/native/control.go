@@ -22,6 +22,9 @@ func remaining(s jobs.Snapshot) string {
 	if !s.Started.IsZero() {
 		d -= time.Since(s.Started)
 	}
+	if d <= 0 && s.State == jobs.Running && s.Scope == "coordinator" {
+		return "remaining=0s WRAP_UP"
+	}
 	return fmt.Sprintf("remaining=%ds", max(0, (d+time.Second-1)/time.Second))
 }
 func identity(s jobs.Snapshot, route string) string {
@@ -56,9 +59,17 @@ func (a *App) Time(_ context.Context, _ *mcp.CallToolRequest, i TimeInput) (*mcp
 		return ToolError(fmt.Errorf("nested audit cannot be extended"))
 	}
 	if a.route == "child" {
-		left, err := a.budget()
+		_, err := a.budget()
 		s, ok := a.mgr.Snapshot(i.Job)
-		if err != nil || !ok || i.Add < 1 || i.Add > left || time.Until(s.Started.Add(s.Timeout)) > time.Duration(left-i.Add)*time.Second {
+		if err != nil || !ok || i.Add < 1 || i.Add > 2147483647 {
+			return ToolError(fmt.Errorf("invalid child extension"))
+		}
+		parent, _ := a.parent.mgr.Snapshot(a.owner.ID)
+		if parent.Timeout > 0 {
+			left := int64(parent.Started.Add(parent.Timeout).Sub(s.Started.Add(s.Timeout)) / time.Second)
+			i.Add = min(i.Add, left)
+		}
+		if i.Add < 1 {
 			return ToolError(fmt.Errorf("extension exceeds parent deadline"))
 		}
 	}
@@ -66,7 +77,7 @@ func (a *App) Time(_ context.Context, _ *mcp.CallToolRequest, i TimeInput) (*mcp
 	if e != nil {
 		return ToolError(e)
 	}
-	return Text(statusLine(s))
+	return Text(fmt.Sprintf("%s added_sec=%d", statusLine(s), i.Add))
 }
 func (a *App) Steer(_ context.Context, _ *mcp.CallToolRequest, i SteerInput) (*mcp.CallToolResult, any, error) {
 	if a.route == "" || strings.TrimSpace(i.Message) == "" || len([]rune(i.Message)) > 2000 {
@@ -87,7 +98,69 @@ func receipt(s jobs.Snapshot) string {
 		}
 		n++
 	}
-	return fmt.Sprintf(" steer_sent=%d steer_hook=%d", s.Sent, n)
+	return fmt.Sprintf(" steer_sent=%d steer_hook=%d", s.Sent, n) + receiptFlags(s)
+}
+
+// receiptFlags inspects a terminal job's final report against hard workflow
+// gates: verify runs must close with VERDICT: PASS|FAIL|INCOMPLETE, and build
+// runs requesting unapproved defensive code surface approval=NEED_APPROVAL.
+func receiptFlags(s jobs.Snapshot) string {
+	if !s.Terminal() || s.Mode == "" {
+		return ""
+	}
+	b, err := os.ReadFile(s.Paths.Final)
+	if err != nil {
+		if s.Mode == "verify" && s.State == jobs.Succeeded {
+			return " verdict=MISSING_VERDICT"
+		}
+		return ""
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if s.Mode == "verify" {
+		for i := len(lines) - 1; i >= 0; i-- {
+			line := strings.Trim(strings.TrimSpace(lines[i]), "*` ")
+			if line == "" {
+				continue
+			}
+			switch line {
+			case "VERDICT: PASS":
+				return " verdict=PASS"
+			case "VERDICT: FAIL":
+				return " verdict=FAIL"
+			case "VERDICT: INCOMPLETE":
+				return " verdict=INCOMPLETE"
+			}
+			break
+		}
+		if s.State == jobs.Succeeded {
+			return " verdict=MISSING_VERDICT"
+		}
+		return ""
+	}
+	if s.Mode == "build" {
+		var out strings.Builder
+		firstChecked := false
+		for _, raw := range lines {
+			line := strings.Trim(strings.TrimSpace(raw), "*` ")
+			if line == "" {
+				continue
+			}
+			if !firstChecked {
+				firstChecked = true
+				if strings.HasPrefix(line, "STATUS: PARTIAL") {
+					out.WriteString(" status=PARTIAL")
+				} else if strings.HasPrefix(line, "STATUS: FAILED") {
+					out.WriteString(" status=FAILED")
+				}
+			}
+			if strings.HasPrefix(line, "STATUS: NEED_APPROVAL") {
+				out.WriteString(" approval=NEED_APPROVAL")
+				break
+			}
+		}
+		return out.String()
+	}
+	return ""
 }
 func (a *App) Watch(ctx context.Context, _ *mcp.CallToolRequest, i WatchInput) (*mcp.CallToolResult, any, error) {
 	if len(i.Jobs) == 0 || len(i.Jobs) > 100 {

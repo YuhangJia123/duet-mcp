@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/buerka/codex-mcp/internal/codex"
+	"github.com/buerka/codex-mcp/internal/backends/codex"
 	"github.com/buerka/codex-mcp/internal/config"
 	"github.com/buerka/codex-mcp/internal/jobs"
 	"github.com/buerka/codex-mcp/internal/policy"
@@ -48,12 +48,14 @@ func main() {
 	if err != nil {
 		fatal(err)
 	}
-	mgr, err := jobs.New(cfg, &codex.ExecRunner{Bin: bin})
+	backend := &codex.ExecRunner{Bin: bin}
+	mgr, err := jobs.New(cfg, backend)
 	if err != nil {
 		fatal(err)
 	}
 
 	app := newApp(cfg, mgr, pol)
+	app.backend = backend
 	server := newServer(app)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -95,46 +97,46 @@ func newServer(app *App) *mcp.Server {
 	if app.unified() || app.route == "child" {
 		return gateway(app)
 	}
-	server := mcp.NewServer(&mcp.Implementation{Name: "codex-mcp", Version: version}, &mcp.ServerOptions{
-		Instructions: "Delegate coding tasks to Codex with these tools instead of shelling out to `codex exec` in Bash. Typical flow: codex_run starts a job and returns its id immediately, then codex_result(wait_sec) returns the final answer — long answers continue with the offset it prints, never cut mid-reply. Use codex_status for one-line progress, codex_output for raw final/events/stderr pages, codex_cancel to stop a job, codex_list to see recent jobs. Jobs survive tool-call timeouts; start with sandbox:\"read-only\" when you only need analysis.",
+	server := mcp.NewServer(&mcp.Implementation{Name: "duet", Version: version}, &mcp.ServerOptions{
+		Instructions: "Delegate coding and verification tasks with Duet MCP tools instead of shelling out to a worker CLI directly. Typical flow: duet_run starts a job and returns its id immediately, then duet_result(wait_sec) returns the final answer — long answers continue with the offset it prints, never cut mid-reply. Use duet_status for one-line progress, duet_output for raw final/events/stderr pages, duet_cancel to stop a job, duet_list to see recent jobs.",
 	})
 
 	mcp.AddTool(server, &mcp.Tool{
-		Name:        "codex_run",
-		Description: "start a Codex job in the background and return its id immediately",
+		Name:        "duet_run",
+		Description: "start a worker job in the background and return its id immediately",
 	}, app.Run)
 
 	mcp.AddTool(server, &mcp.Tool{
-		Name:        "codex_status",
-		Description: "show one-line status for a Codex job, optionally waiting up to 30s",
+		Name:        "duet_status",
+		Description: "show one-line status for a job, optionally waiting up to 30s",
 	}, app.Status)
 
 	mcp.AddTool(server, &mcp.Tool{
-		Name:        "codex_result",
+		Name:        "duet_result",
 		Description: "return a finished job's final answer; long text is paged with offset",
 	}, app.Result)
 
 	mcp.AddTool(server, &mcp.Tool{
-		Name:        "codex_output",
+		Name:        "duet_output",
 		Description: "page raw job output (final, events or stderr) by byte offset",
 	}, app.Output)
 
 	mcp.AddTool(server, &mcp.Tool{
-		Name:        "codex_cancel",
-		Description: "cancel a queued or running Codex job",
+		Name:        "duet_cancel",
+		Description: "cancel a queued or running job",
 	}, app.Cancel)
 
 	mcp.AddTool(server, &mcp.Tool{
-		Name:        "codex_list",
-		Description: "list recent Codex jobs, one per line",
+		Name:        "duet_list",
+		Description: "list recent jobs, one per line",
 	}, app.List)
 
-	mcp.AddTool(server, &mcp.Tool{Name: "codex_time", Description: "Extend a running task by add_sec"}, app.Time)
-	mcp.AddTool(server, &mcp.Tool{Name: "codex_watch", Description: "Check job identities and remaining time"}, app.Watch)
-	mcp.AddTool(server, &mcp.Tool{Name: "codex_summary", Description: "Read status and final report"}, app.Summary)
-	mcp.AddTool(server, &mcp.Tool{Name: "codex_steer", Description: "Queue a correction for the next worker hook"}, app.Steer)
+	mcp.AddTool(server, &mcp.Tool{Name: "duet_time", Description: "Extend a running task by add_sec"}, app.Time)
+	mcp.AddTool(server, &mcp.Tool{Name: "duet_watch", Description: "Check job identities and remaining time"}, app.Watch)
+	mcp.AddTool(server, &mcp.Tool{Name: "duet_summary", Description: "Read status and final report"}, app.Summary)
+	mcp.AddTool(server, &mcp.Tool{Name: "duet_steer", Description: "Queue a correction for the next worker hook"}, app.Steer)
 	if app.route == "direct" || app.route == "review" {
-		mcp.AddTool(server, &mcp.Tool{Name: "codex_handoff", Description: "Manage a confirmed connection failure fallback. Use duet handoff watch from the original directory."}, app.Handoff)
+		mcp.AddTool(server, &mcp.Tool{Name: "duet_handoff", Description: "Manage a confirmed connection failure fallback. Use duet handoff watch from the original directory."}, app.Handoff)
 	}
 	return server
 }

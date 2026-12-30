@@ -21,6 +21,12 @@ import (
 func policyFingerprint() string {
 	var values []string
 	for _, kv := range os.Environ() {
+		// The host assigns fresh transport identifiers on every connection.
+		key, _, _ := strings.Cut(kv, "=")
+		switch key {
+		case "CODEX_MCP_PARENT_PID", "CODEX_MCP_PARENT_BINDING", "CODEX_MCP_NODE_PATH":
+			continue
+		}
 		if strings.HasPrefix(kv, "CODEX_MCP_") || strings.HasPrefix(kv, "CODEX_BIN=") || strings.HasPrefix(kv, "CODEX_HOME=") {
 			values = append(values, kv)
 		}
@@ -42,6 +48,17 @@ func endpoint(dir string) (string, error) {
 }
 
 func Serve(ctx context.Context, dir string, handle func(context.Context, net.Conn)) error {
+	return serve(ctx, dir, handle, false)
+}
+
+// ServeEphemeral serves a one-shot per-job endpoint and removes its lock file
+// after closing the lock descriptor on shutdown so temporary IPC dirs do not
+// accumulate empty lock files.
+func ServeEphemeral(ctx context.Context, dir string, handle func(context.Context, net.Conn)) error {
+	return serve(ctx, dir, handle, true)
+}
+
+func serve(ctx context.Context, dir string, handle func(context.Context, net.Conn), removeLock bool) error {
 	path, err := endpoint(dir)
 	if err != nil {
 		return err
@@ -49,6 +66,9 @@ func Serve(ctx context.Context, dir string, handle func(context.Context, net.Con
 	gate, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return err
+	}
+	if removeLock {
+		defer os.Remove(path + ".lock")
 	}
 	defer gate.Close()
 	if err = lock(gate); err != nil {
@@ -211,3 +231,50 @@ func bridge(c net.Conn, in io.Reader, out io.Writer) error {
 
 // TryLock holds a nonblocking exclusive lock until the descriptor closes.
 func TryLock(f *os.File) error { return lock(f) }
+
+// CleanStaleLocks removes unreferenced, unlocked empty *.lock files older than
+// maxAge from the IPC socket directory. Active residents and live child sockets
+// are never touched.
+func CleanStaleLocks(maxAge time.Duration) int {
+	base, err := socketDir()
+	if err != nil {
+		return 0
+	}
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		return 0
+	}
+	cutoff := time.Now().Add(-maxAge)
+	removed := 0
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".lock") || e.IsDir() {
+			continue
+		}
+		p := filepath.Join(base, name)
+		st, err := os.Lstat(p)
+		if err != nil || !st.Mode().IsRegular() || st.Size() != 0 || st.ModTime().After(cutoff) {
+			continue
+		}
+		stem := strings.TrimSuffix(p, ".lock")
+		if _, err := os.Lstat(stem); err == nil {
+			continue
+		}
+		if _, err := os.Lstat(stem + ".scope"); err == nil {
+			continue
+		}
+		f, err := os.OpenFile(p, os.O_RDWR, 0600)
+		if err != nil {
+			continue
+		}
+		if err := lock(f); err != nil {
+			f.Close()
+			continue
+		}
+		f.Close()
+		if os.Remove(p) == nil {
+			removed++
+		}
+	}
+	return removed
+}
