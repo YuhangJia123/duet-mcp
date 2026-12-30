@@ -18,10 +18,9 @@ import (
 
 // ChannelConfig defines one upstream route/credential channel attached to a
 // worker provider. Channels decouple credentials and concurrency limits from
-// the worker identity (Home/sessions) and are tried by descending Weight.
+// the worker identity (Home/sessions) and are tried sequentially in array order.
 type ChannelConfig struct {
 	Name           string            `json:"name"`
-	Weight         int               `json:"weight,omitempty"`
 	MaxConcurrency int               `json:"max_concurrency,omitempty"`
 	Model          string            `json:"model,omitempty"`
 	Effort         string            `json:"effort,omitempty"`
@@ -139,12 +138,6 @@ func (c *DuetConfig) normalizeAndValidate() error {
 				if !session.ValidPool(ch.poolKey(name)) {
 					return fmt.Errorf("duet.json: provider %q channel %q combined pool name exceeds 48 chars", name, ch.Name)
 				}
-				if ch.Weight < 0 {
-					return fmt.Errorf("duet.json: provider %q channel %q weight must be >= 1", name, ch.Name)
-				}
-				if ch.Weight == 0 {
-					ch.Weight = 100
-				}
 				if ch.MaxConcurrency == 0 {
 					ch.MaxConcurrency = p.MaxConcurrency
 				}
@@ -240,9 +233,6 @@ func (p ProviderConfig) activeChannels() []ChannelConfig {
 			out = append(out, ch)
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		return out[i].Weight > out[j].Weight
-	})
 	return out
 }
 

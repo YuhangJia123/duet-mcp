@@ -19,7 +19,7 @@ import (
 	"github.com/buerka/codex-mcp/internal/worker"
 )
 
-// channelRouter coordinates weighted channel slot selection, cross-process
+// channelRouter coordinates sequential channel slot selection, cross-process
 // rate-limit cooldowns, and session stickiness for multi-channel providers.
 type channelRouter struct {
 	mu        sync.Mutex
@@ -112,7 +112,7 @@ func (r *channelRouter) rememberSticky(threadID, chName string) {
 }
 
 // orderedCandidates returns enabled channels in selection order:
-//  1. Healthy (non-cooling) channels by descending Weight, with stickyChannel
+//  1. Healthy (non-cooling) channels in array order, with stickyChannel
 //     promoted to first when healthy (preserving prompt cache on resume).
 //  2. Only if every enabled channel is currently cooling, fall back to cooling
 //     channels ordered by soonest cooldown expiry so jobs never deadlock.
@@ -351,7 +351,7 @@ func (r *channelRunner) Run(ctx context.Context, spec worker.RunSpec, hooks work
 			return res, runErr
 		}
 		// Rate-limited or quota-exhausted: cool down this channel and fail over
-		// to the next highest-weight healthy channel with a free slot.
+		// to the next healthy channel in order with a free slot.
 		r.router.markCooldown(r.provName, ch)
 		if len(tried) >= len(r.provCfg.activeChannels()) {
 			return res, runErr

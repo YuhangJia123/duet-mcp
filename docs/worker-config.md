@@ -49,18 +49,17 @@ Duet 废除了旧版分散的 `host.json`、`policies.json`、`modules.json`，�
   - `model`：该 Worker 默认模型。
   - `effort`：可选默认推理档位（`low` / `medium` / `high` / `xhigh` / `max`）。
   - `max_concurrency`：单通道模式下的并发上限（`1..256`，默认 `4`）；若配置了 `channels`，有效总并发自动等于所有启用渠道的 `max_concurrency` 之和。
-  - `channels`（可选，**Worker 与上游渠道解耦**）：在同一个 Worker 身份（共用 `home`、会话与记忆）下挂接多条按权重排序的上游渠道，每条渠道独立设置：
+  - `channels`（可选，**Worker 与上游渠道解耦**）：在同一个 Worker 身份（共用 `home`、会话与记忆）下挂接多条上游渠道，**严格按数组先后顺序依次顺延**，每条渠道独立设置：
     - `name`：渠道标识（槽位锁目录位于 `state/slots/<provider>__<channel>/`）。
-    - `weight`：权重/优先级，**越大越优先**（默认 `100`，同权重按声明顺序）。
     - `max_concurrency`：该渠道独立并发上限（例如官方 Pro 设 `2`，备用中转 API 设 `50`）。
     - `env` / `unset_env` / `settings_file`：子进程级环境变量注入与清理（直连官方订阅时通过 `unset_env` 清掉 `ANTHROPIC_BASE_URL`/`ANTHROPIC_AUTH_TOKEN` 走 Keychain，备用渠道通过 `env` 或 `settings_file` 注入中转地址与密钥，互不污染 `home/settings.json`）。
     - `model` / `effort`：可选的按渠道覆盖模型与推理档位。
     - `cooldown_sec`：遇 429 / 额度耗尽后的自动冷却秒数（默认 `300`，跨客户端持久化到 `state/cooldowns/`）。
     - `disabled`：设为 `true` 临时停用该渠道。
 
-### 1.1 多渠道权重顺延与 CC-Switch 一键导入
+### 1.1 多渠道顺序顺延与 CC-Switch 一键导入
 
-同一个 Worker 可以挂载“官方订阅主渠道 + 第三方 API 备用渠道”：
+同一个 Worker 可以挂载“官方订阅主渠道 + 第三方 API 备用渠道”，按数组顺序从上到下顺延：
 
 ```json
 "claudeworker": {
@@ -72,14 +71,12 @@ Duet 废除了旧版分散的 `host.json`、`policies.json`、`modules.json`，�
   "channels": [
     {
       "name": "claude-official",
-      "weight": 100,
       "max_concurrency": 2,
       "unset_env": ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"],
       "cooldown_sec": 300
     },
     {
       "name": "claudeworker-api",
-      "weight": 50,
       "max_concurrency": 50,
       "env": {
         "ANTHROPIC_BASE_URL": "https://your-api.example.com",
@@ -91,8 +88,8 @@ Duet 废除了旧版分散的 `host.json`、`policies.json`、`modules.json`，�
 }
 ```
 
-- **并发溢出顺延**：前 2 个并发任务优先使用 `claude-official`，第 3 个并发任务自动顺延占用 `claudeworker-api` 槽位。
-- **限流自动冷却与切备**：主渠道返回 429 / 额度耗尽时自动记入冷却并无缝重跑至下一权重健康渠道；冷却期结束后自动恢复优先。
+- **并发溢出顺延**：前 2 个并发任务优先使用第 1 条 `claude-official`，第 3 个并发任务自动顺延占用第 2 条 `claudeworker-api` 槽位。
+- **限流自动冷却与切备**：前序渠道返回 429 / 额度耗尽时自动记入冷却并无缝顺延重跑至下一健康渠道；冷却期结束后自动恢复优先。
 - **续接粘滞**：`resume` 同一 `thread_id` 时优先留在上次成功渠道以保留 Prompt Cache，仅当原渠道冷却时自动切换。
 - **从 CC-Switch 只读导入**：
   ```sh

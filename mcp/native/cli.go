@@ -104,7 +104,7 @@ func duet(args []string) error {
 			}
 			fmt.Printf("provider=%s backend=%s cli=%s home=%s model=%s effort=%s max_concurrency=%d\n",
 				name, p.Backend, bin, p.Home, p.Model, p.Effort, p.effectiveCapacity())
-			for _, ch := range p.Channels {
+			for i, ch := range p.Channels {
 				model := ch.Model
 				if model == "" {
 					model = p.Model
@@ -113,8 +113,8 @@ func duet(args []string) error {
 				if ch.Disabled {
 					state = "disabled"
 				}
-				fmt.Printf("  channel=%s weight=%d max_concurrency=%d model=%s endpoint=%s cooldown=%ds state=%s\n",
-					ch.Name, ch.Weight, ch.MaxConcurrency, model, channelDoctorEndpoint(ch), ch.CooldownSec, state)
+				fmt.Printf("  channel[%d]=%s max_concurrency=%d model=%s endpoint=%s cooldown=%ds state=%s\n",
+					i+1, ch.Name, ch.MaxConcurrency, model, channelDoctorEndpoint(ch), ch.CooldownSec, state)
 			}
 		}
 		return firstErr

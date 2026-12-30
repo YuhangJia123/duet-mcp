@@ -36,9 +36,9 @@ func TestChannelConfigValidationAndOrdering(t *testing.T) {
       "model": "claude-opus-5-5",
       "effort": "high",
       "channels": [
-        {"name": "backup-api", "weight": 50, "max_concurrency": 50, "settings_file": ` + quoted(settingsPath) + `},
-        {"name": "official-pro", "weight": 100, "max_concurrency": 2, "unset_env": ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"]},
-        {"name": "paused", "weight": 200, "max_concurrency": 10, "disabled": true}
+        {"name": "official-pro", "max_concurrency": 2, "unset_env": ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"]},
+        {"name": "paused", "max_concurrency": 10, "disabled": true},
+        {"name": "backup-api", "max_concurrency": 50, "settings_file": ` + quoted(settingsPath) + `}
       ]
     }
   },
@@ -79,7 +79,6 @@ func TestChannelConfigValidationAndOrdering(t *testing.T) {
 	}{
 		{"bad_name", `{"providers":{"a":{"backend":"claude","channels":[{"name":"../bad"}]}},"default_provider":"a"}`, "invalid channel name"},
 		{"dup_name", `{"providers":{"a":{"backend":"claude","channels":[{"name":"x"},{"name":"x"}]}},"default_provider":"a"}`, "duplicate channel"},
-		{"neg_weight", `{"providers":{"a":{"backend":"claude","channels":[{"name":"x","weight":-1}]}},"default_provider":"a"}`, "weight"},
 		{"all_disabled", `{"providers":{"a":{"backend":"claude","channels":[{"name":"x","disabled":true}]}},"default_provider":"a"}`, "at least one enabled"},
 		{"bad_settings", `{"providers":{"a":{"backend":"claude","channels":[{"name":"x","settings_file":"rel.json"}]}},"default_provider":"a"}`, "absolute"},
 	}
@@ -103,8 +102,8 @@ func TestChannelOverflowSpillsToLowerWeightChannel(t *testing.T) {
 	prov := ProviderConfig{
 		Backend: "claude",
 		Channels: []ChannelConfig{
-			{Name: "official-pro", Weight: 100, MaxConcurrency: 1, CooldownSec: 300},
-			{Name: "omni-api", Weight: 50, MaxConcurrency: 2, CooldownSec: 300},
+			{Name: "official-pro", MaxConcurrency: 1, CooldownSec: 300},
+			{Name: "omni-api", MaxConcurrency: 2, CooldownSec: 300},
 		},
 	}
 
@@ -177,14 +176,12 @@ func TestChannelRateLimitCooldownAndAutomaticFailover(t *testing.T) {
 		Channels: []ChannelConfig{
 			{
 				Name:           "official-pro",
-				Weight:         100,
 				MaxConcurrency: 2,
 				UnsetEnv:       []string{"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"},
 				CooldownSec:    300,
 			},
 			{
 				Name:           "omni-api",
-				Weight:         50,
 				MaxConcurrency: 50,
 				Env:            map[string]string{"ANTHROPIC_BASE_URL": "https://api.example.com", "ANTHROPIC_AUTH_TOKEN": "sk-secret-token-1234567890"},
 				CooldownSec:    300,
@@ -274,8 +271,8 @@ func TestChannelNonRateLimitErrorDoesNotFailover(t *testing.T) {
 	prov := ProviderConfig{
 		Backend: "claude",
 		Channels: []ChannelConfig{
-			{Name: "official-pro", Weight: 100, MaxConcurrency: 2, CooldownSec: 300},
-			{Name: "omni-api", Weight: 50, MaxConcurrency: 50, CooldownSec: 300},
+			{Name: "official-pro", MaxConcurrency: 2, CooldownSec: 300},
+			{Name: "omni-api", MaxConcurrency: 50, CooldownSec: 300},
 		},
 	}
 	fake := &fakeChannelBackend{
@@ -311,8 +308,8 @@ func TestChannelStickyResume(t *testing.T) {
 	prov := ProviderConfig{
 		Backend: "claude",
 		Channels: []ChannelConfig{
-			{Name: "official-pro", Weight: 100, MaxConcurrency: 2, CooldownSec: 300},
-			{Name: "omni-api", Weight: 50, MaxConcurrency: 50, CooldownSec: 300},
+			{Name: "official-pro", MaxConcurrency: 2, CooldownSec: 300},
+			{Name: "omni-api", MaxConcurrency: 50, CooldownSec: 300},
 		},
 	}
 	router.rememberSticky("thread-abc", "omni-api")
@@ -441,10 +438,10 @@ con.close()
 	if len(chs) != 2 {
 		t.Fatalf("channels len = %d, want 2: %+v", len(chs), chs)
 	}
-	if chs[0].Name != "claude-official" || chs[0].Weight != 100 || chs[0].MaxConcurrency != 2 || len(chs[0].UnsetEnv) == 0 {
+	if chs[0].Name != "claude-official" || chs[0].MaxConcurrency != 2 || len(chs[0].UnsetEnv) == 0 {
 		t.Fatalf("unexpected primary channel: %+v", chs[0])
 	}
-	if chs[1].Name != "claudeworker-api" || chs[1].Weight != 50 || chs[1].MaxConcurrency != 50 || chs[1].Env["ANTHROPIC_BASE_URL"] != "https://relay.example.com" {
+	if chs[1].Name != "claudeworker-api" || chs[1].MaxConcurrency != 50 || chs[1].Env["ANTHROPIC_BASE_URL"] != "https://relay.example.com" {
 		t.Fatalf("unexpected backup channel: %+v", chs[1])
 	}
 	// Verify JSON on disk is valid and 0600.

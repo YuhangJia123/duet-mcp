@@ -144,7 +144,7 @@ func runCCSwitchList(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	for _, r := range rows {
-		ch, ok := ccSwitchRowToChannel("p", r, 100, 50)
+		ch, ok := ccSwitchRowToChannel(r, 50)
 		endpoint := "unparsed"
 		if ok {
 			endpoint = channelDoctorEndpoint(ch)
@@ -213,9 +213,9 @@ func runCCSwitchImport(ctx context.Context, home string, dcfg DuetConfig, args [
 		mode = "APPLIED to " + filepath.Join(home, "duet.json")
 	}
 	_, _ = fmt.Fprintf(out, "cc-switch import -> provider=%s (%s): %s\n", provName, appType, mode)
-	for _, ch := range dcfg.Providers[provName].Channels {
-		_, _ = fmt.Fprintf(out, "  channel=%s weight=%d max_concurrency=%d endpoint=%s cooldown=%ds\n",
-			ch.Name, ch.Weight, ch.MaxConcurrency, channelDoctorEndpoint(ch), ch.CooldownSec)
+	for i, ch := range dcfg.Providers[provName].Channels {
+		_, _ = fmt.Fprintf(out, "  channel[%d]=%s max_concurrency=%d endpoint=%s cooldown=%ds\n",
+			i+1, ch.Name, ch.MaxConcurrency, channelDoctorEndpoint(ch), ch.CooldownSec)
 	}
 	return nil
 }
@@ -283,7 +283,7 @@ func sanitizeChannelName(provName, raw string, used map[string]bool) string {
 
 var tomlBaseURLRe = regexp.MustCompile(`(?m)^\s*base_url\s*=\s*"([^"]+)"`)
 
-func ccSwitchRowToChannel(provName string, r ccSwitchRow, weight, apiConcurrency int) (ChannelConfig, bool) {
+func ccSwitchRowToChannel(r ccSwitchRow, apiConcurrency int) (ChannelConfig, bool) {
 	if apiConcurrency <= 0 {
 		apiConcurrency = 50
 	}
@@ -306,14 +306,12 @@ func ccSwitchRowToChannel(provName string, r ccSwitchRow, weight, apiConcurrency
 		hasCustomCred := env["ANTHROPIC_BASE_URL"] != "" || env["ANTHROPIC_AUTH_TOKEN"] != "" || env["ANTHROPIC_API_KEY"] != ""
 		if r.ID == "claude-official" || !hasCustomCred {
 			return ChannelConfig{
-				Weight:         weight,
 				MaxConcurrency: 2,
 				UnsetEnv:       []string{"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"},
 				CooldownSec:    300,
 			}, true
 		}
 		return ChannelConfig{
-			Weight:         weight,
 			MaxConcurrency: apiConcurrency,
 			Env:            env,
 			CooldownSec:    300,
@@ -338,14 +336,12 @@ func ccSwitchRowToChannel(provName string, r ccSwitchRow, weight, apiConcurrency
 		}
 		if r.ID == "codex-official" || len(env) == 0 {
 			return ChannelConfig{
-				Weight:         weight,
 				MaxConcurrency: 4,
 				UnsetEnv:       []string{"OPENAI_API_KEY", "OPENAI_BASE_URL"},
 				CooldownSec:    300,
 			}, true
 		}
 		return ChannelConfig{
-			Weight:         weight,
 			MaxConcurrency: apiConcurrency,
 			Env:            env,
 			CooldownSec:    300,
@@ -356,7 +352,6 @@ func ccSwitchRowToChannel(provName string, r ccSwitchRow, weight, apiConcurrency
 }
 
 func buildChannelsFromCCSwitch(provName string, prov ProviderConfig, rows []ccSwitchRow) []ChannelConfig {
-	weights := []int{100, 50, 25, 15, 10}
 	apiCap := prov.MaxConcurrency
 	if apiCap <= 2 {
 		apiCap = 50
@@ -364,11 +359,7 @@ func buildChannelsFromCCSwitch(provName string, prov ProviderConfig, rows []ccSw
 	used := make(map[string]bool)
 	out := make([]ChannelConfig, 0, len(rows))
 	for _, r := range rows {
-		w := 10
-		if len(out) < len(weights) {
-			w = weights[len(out)]
-		}
-		ch, ok := ccSwitchRowToChannel(provName, r, w, apiCap)
+		ch, ok := ccSwitchRowToChannel(r, apiCap)
 		if !ok {
 			continue
 		}
