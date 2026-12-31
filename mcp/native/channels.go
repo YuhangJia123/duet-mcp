@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -19,12 +21,15 @@ import (
 	"github.com/buerka/codex-mcp/internal/worker"
 )
 
+const defaultProxyProbeHost = "www.gstatic.com:443"
+
 // channelRouter coordinates sequential channel slot selection, cross-process
-// rate-limit cooldowns, and session stickiness for multi-channel providers.
+// rate-limit cooldowns, fail-closed reverse-proxy gates, and session stickiness.
 type channelRouter struct {
 	mu        sync.Mutex
 	home      string
 	now       func() time.Time
+	probeFn   func(ChannelConfig) bool
 	cooldowns map[string]time.Time
 	sticky    map[string]string
 }
@@ -33,9 +38,77 @@ func newChannelRouter(home string) *channelRouter {
 	return &channelRouter{
 		home:      home,
 		now:       time.Now,
+		probeFn:   probeChannelProxy,
 		cooldowns: make(map[string]time.Time),
 		sticky:    make(map[string]string),
 	}
+}
+
+func (r *channelRouter) proxyReady(ch ChannelConfig) bool {
+	if ch.RequireProxy == "" {
+		return true
+	}
+	if r != nil && r.probeFn != nil {
+		return r.probeFn(ch)
+	}
+	return probeChannelProxy(ch)
+}
+
+func leaseFileAlive(path string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var lease struct {
+		PID     int `json:"pid"`
+		SSHDPID int `json:"sshd_pid"`
+	}
+	if err := json.Unmarshal(b, &lease); err != nil {
+		return false
+	}
+	if lease.PID > 0 && !pidAlive(lease.PID) {
+		return false
+	}
+	if lease.SSHDPID > 0 && !pidAlive(lease.SSHDPID) {
+		return false
+	}
+	return lease.PID > 0 || lease.SSHDPID > 0
+}
+
+// probeChannelProxy verifies that the required reverse proxy tunnel is actively
+// forwarding traffic end-to-end via an HTTP CONNECT handshake through the proxy
+// (never dialing the target directly). Returns false on any error (fail-closed).
+func probeChannelProxy(ch ChannelConfig) bool {
+	if ch.RequireProxy == "" {
+		return true
+	}
+	if ch.ProxyLeaseFile != "" && !leaseFileAlive(ch.ProxyLeaseFile) {
+		return false
+	}
+	u, err := url.Parse(ch.RequireProxy)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	target := strings.TrimSpace(ch.ProxyProbeHost)
+	if target == "" {
+		target = defaultProxyProbeHost
+	}
+	conn, err := net.DialTimeout("tcp", u.Host, 2*time.Second)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	req := fmt.Sprintf("CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target)
+	if _, err := conn.Write([]byte(req)); err != nil {
+		return false
+	}
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		return false
+	}
+	fields := strings.Fields(line)
+	return len(fields) >= 2 && strings.HasPrefix(fields[0], "HTTP/") && fields[1] == "200"
 }
 
 func (r *channelRouter) currentTime() time.Time {
@@ -169,6 +242,9 @@ func (r *channelRouter) reserve(provName string, prov ProviderConfig, stickyName
 		if exclude[ch.Name] {
 			continue
 		}
+		if !r.proxyReady(ch) {
+			continue
+		}
 		tried++
 		f, err := session.Reserve(r.home, ch.poolKey(provName), ch.MaxConcurrency)
 		if err == nil {
@@ -180,8 +256,11 @@ func (r *channelRouter) reserve(provName string, prov ProviderConfig, stickyName
 		}
 		return nil, ChannelConfig{}, err
 	}
-	if tried == 0 || errors.Is(lastErr, jobs.ErrSlotBusy) {
+	if errors.Is(lastErr, jobs.ErrSlotBusy) {
 		return nil, ChannelConfig{}, jobs.ErrSlotBusy
+	}
+	if tried == 0 {
+		return nil, ChannelConfig{}, fmt.Errorf("no available channel for provider %s (proxy tunnel down or all channels excluded)", provName)
 	}
 	return nil, ChannelConfig{}, fmt.Errorf("no available channel for provider %s", provName)
 }
@@ -228,13 +307,26 @@ func applyChannelToSpec(spec worker.RunSpec, ch ChannelConfig) (worker.RunSpec, 
 	if ch.Effort != "" {
 		spec.Effort = ch.Effort
 	}
-	if len(env) > 0 {
-		copied := make(map[string]string, len(spec.Env)+len(env))
+	if len(env) > 0 || ch.RequireProxy != "" {
+		copied := make(map[string]string, len(spec.Env)+len(env)+10)
 		for k, v := range spec.Env {
 			copied[k] = v
 		}
 		for k, v := range env {
 			copied[k] = v
+		}
+		if ch.RequireProxy != "" {
+			copied["HTTP_PROXY"] = ch.RequireProxy
+			copied["HTTPS_PROXY"] = ch.RequireProxy
+			copied["ALL_PROXY"] = ch.RequireProxy
+			copied["http_proxy"] = ch.RequireProxy
+			copied["https_proxy"] = ch.RequireProxy
+			copied["all_proxy"] = ch.RequireProxy
+			copied["NO_PROXY"] = "127.0.0.1,localhost,::1"
+			copied["no_proxy"] = "127.0.0.1,localhost,::1"
+			if _, ok := copied["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"]; !ok {
+				copied["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+			}
 		}
 		spec.Env = copied
 	}
@@ -262,10 +354,16 @@ var rateLimitSignals = []string{
 	"credit balance is too low",
 }
 
-func isRateLimitFailure(res worker.RunResult, stderrPath string) bool {
-	if res.ExitCode == 0 {
-		return false
-	}
+var proxyFailureSignals = []string{
+	"econnrefused",
+	"econnreset",
+	"proxy",
+	"tunnel",
+	"socket hang up",
+	"connection refused",
+}
+
+func readFailureHaystack(res worker.RunResult, stderrPath string) string {
 	var haystack strings.Builder
 	if res.Failure != "" {
 		haystack.WriteString(res.Failure)
@@ -279,8 +377,28 @@ func isRateLimitFailure(res worker.RunResult, stderrPath string) bool {
 			haystack.Write(b)
 		}
 	}
-	lower := strings.ToLower(haystack.String())
+	return strings.ToLower(haystack.String())
+}
+
+func isRateLimitFailure(res worker.RunResult, stderrPath string) bool {
+	if res.ExitCode == 0 {
+		return false
+	}
+	lower := readFailureHaystack(res, stderrPath)
 	for _, sig := range rateLimitSignals {
+		if strings.Contains(lower, sig) {
+			return true
+		}
+	}
+	return false
+}
+
+func isProxyFailure(res worker.RunResult, stderrPath string) bool {
+	if res.ExitCode == 0 {
+		return false
+	}
+	lower := readFailureHaystack(res, stderrPath)
+	for _, sig := range proxyFailureSignals {
 		if strings.Contains(lower, sig) {
 			return true
 		}
@@ -335,6 +453,18 @@ func (r *channelRunner) Run(ctx context.Context, spec worker.RunSpec, hooks work
 
 	for {
 		tried[ch.Name] = true
+		if !r.router.proxyReady(ch) {
+			if len(tried) >= len(r.provCfg.activeChannels()) {
+				return worker.RunResult{ExitCode: 1, Failure: "required proxy tunnel unavailable"}, nil
+			}
+			slot, nextCh, err := r.router.reserve(r.provName, r.provCfg, "", tried)
+			if err != nil {
+				return worker.RunResult{ExitCode: 1, Failure: "required proxy tunnel unavailable"}, nil
+			}
+			extraSlots = append(extraSlots, slot)
+			ch = nextCh
+			continue
+		}
 		runSpec, err := applyChannelToSpec(spec, ch)
 		if err != nil {
 			return worker.RunResult{}, err
@@ -344,15 +474,17 @@ func (r *channelRunner) Run(ctx context.Context, spec worker.RunSpec, hooks work
 			r.router.rememberSticky(res.ThreadID, ch.Name)
 			return res, nil
 		}
-		if ctx.Err() != nil || !isRateLimitFailure(res, spec.StderrPath) {
+		proxyDrop := ch.RequireProxy != "" && (isProxyFailure(res, spec.StderrPath) || !r.router.proxyReady(ch))
+		rateLimited := isRateLimitFailure(res, spec.StderrPath)
+		if ctx.Err() != nil || (!rateLimited && !proxyDrop) {
 			if res.ThreadID != "" {
 				r.router.rememberSticky(res.ThreadID, ch.Name)
 			}
 			return res, runErr
 		}
-		// Rate-limited or quota-exhausted: cool down this channel and fail over
-		// to the next healthy channel in order with a free slot.
-		r.router.markCooldown(r.provName, ch)
+		if rateLimited {
+			r.router.markCooldown(r.provName, ch)
+		}
 		if len(tried) >= len(r.provCfg.activeChannels()) {
 			return res, runErr
 		}

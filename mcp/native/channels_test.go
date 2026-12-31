@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -453,5 +456,195 @@ con.close()
 	b, _ := os.ReadFile(filepath.Join(home, "duet.json"))
 	if err := json.Unmarshal(b, &raw); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func startFakeConnectProxy(t *testing.T, statusLine string) (string, func()) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(2 * time.Second))
+				_, _ = bufio.NewReader(conn).ReadString('\n')
+				_, _ = conn.Write([]byte(statusLine + "\r\n\r\n"))
+			}(c)
+		}
+	}()
+	return "http://" + ln.Addr().String(), func() {
+		_ = ln.Close()
+		<-done
+	}
+}
+
+func TestChannelFailClosedProxyGateAndLease(t *testing.T) {
+	home := t.TempDir()
+	leasePath := filepath.Join(home, "lease.json")
+	proxyURL, stopProxy := startFakeConnectProxy(t, "HTTP/1.1 200 Connection established")
+	defer stopProxy()
+
+	prov := ProviderConfig{
+		Backend: "claude",
+		Model:   "claude-opus-5-5",
+		Channels: []ChannelConfig{
+			{
+				Name:           "claude-official",
+				MaxConcurrency: 3,
+				RequireProxy:   proxyURL,
+				ProxyLeaseFile: leasePath,
+				ProxyProbeHost: "example.com:443",
+				UnsetEnv:       []string{"ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"},
+				CooldownSec:    300,
+			},
+			{
+				Name:           "claude-trial-worker",
+				MaxConcurrency: 25,
+				Env:            map[string]string{"ANTHROPIC_BASE_URL": "https://relay.example.com"},
+				CooldownSec:    300,
+			},
+		},
+	}
+
+	router := newChannelRouter(home)
+
+	// 1. Proxy is listening, but lease.json is missing -> MUST fail closed and skip official!
+	s1, ch1, err := router.reserve("claudeworker", prov, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1.Close()
+	if ch1.Name != "claude-trial-worker" {
+		t.Fatalf("missing lease chose %q, want claude-trial-worker", ch1.Name)
+	}
+
+	// 2. Write valid lease with current live PID -> official becomes healthy and selected.
+	leaseJSON := fmt.Sprintf(`{"pid": %d, "sshd_pid": %d}`, os.Getpid(), os.Getpid())
+	if err := os.WriteFile(leasePath, []byte(leaseJSON), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s2, ch2, err := router.reserve("claudeworker", prov, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2.Close()
+	if ch2.Name != "claude-official" {
+		t.Fatalf("healthy tunnel+lease chose %q, want claude-official", ch2.Name)
+	}
+
+	// Verify applyChannelToSpec locks all proxy env vars & disables nonessential traffic.
+	spec, err := applyChannelToSpec(worker.RunSpec{}, ch2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"} {
+		if spec.Env[k] != proxyURL {
+			t.Fatalf("spec.Env[%s] = %q, want %q", k, spec.Env[k], proxyURL)
+		}
+	}
+	if spec.Env["NO_PROXY"] != "127.0.0.1,localhost,::1" || spec.Env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] != "1" {
+		t.Fatalf("unexpected proxy safety env: %+v", spec.Env)
+	}
+
+	// 3. Stop the proxy listener -> MUST fail closed and skip official immediately!
+	stopProxy()
+	s3, ch3, err := router.reserve("claudeworker", prov, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s3.Close()
+	if ch3.Name != "claude-trial-worker" {
+		t.Fatalf("closed tunnel chose %q, want claude-trial-worker", ch3.Name)
+	}
+
+	// 4. Proxy accepts TCP but returns HTTP 502 (SSH up, Mac Clash down) -> MUST fail closed!
+	badProxy, stopBad := startFakeConnectProxy(t, "HTTP/1.1 502 Bad Gateway")
+	defer stopBad()
+	prov.Channels[0].RequireProxy = badProxy
+	s4, ch4, err := router.reserve("claudeworker", prov, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s4.Close()
+	if ch4.Name != "claude-trial-worker" {
+		t.Fatalf("502 proxy chose %q, want claude-trial-worker", ch4.Name)
+	}
+}
+
+func TestChannelMidRunProxyDropFailsOverToRelay(t *testing.T) {
+	home := t.TempDir()
+	router := newChannelRouter(home)
+	tunnelUp := true
+	router.probeFn = func(ch ChannelConfig) bool {
+		if ch.RequireProxy == "" {
+			return true
+		}
+		return tunnelUp
+	}
+	prov := ProviderConfig{
+		Backend: "claude",
+		Channels: []ChannelConfig{
+			{Name: "claude-official", MaxConcurrency: 3, RequireProxy: "http://127.0.0.1:17891", CooldownSec: 300},
+			{Name: "claude-trial-worker", MaxConcurrency: 25, Env: map[string]string{"ANTHROPIC_BASE_URL": "https://relay.example.com"}, CooldownSec: 300},
+		},
+	}
+	fake := &fakeChannelBackend{
+		fn: func(spec worker.RunSpec) (worker.RunResult, error) {
+			if spec.Env["HTTPS_PROXY"] != "" {
+				tunnelUp = false
+				return worker.RunResult{ExitCode: 1, Failure: "connect ECONNREFUSED 127.0.0.1:17891"}, nil
+			}
+			return worker.RunResult{ExitCode: 0, ThreadID: "sess-relay", LastMessage: "ok"}, nil
+		},
+	}
+	slot, ch, err := router.reserve("claudeworker", prov, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slot.Close()
+	choice := &channelChoice{}
+	choice.set(ch)
+	runner := &channelRunner{base: fake, router: router, provName: "claudeworker", provCfg: prov, choice: choice}
+
+	res, err := runner.Run(context.Background(), worker.RunSpec{}, worker.Hooks{})
+	if err != nil || res.ExitCode != 0 || res.ThreadID != "sess-relay" {
+		t.Fatalf("mid-run proxy drop failover failed: res=%+v err=%v", res, err)
+	}
+	if len(fake.calls) != 2 || fake.calls[1].Env["HTTPS_PROXY"] != "" || fake.calls[1].Env["ANTHROPIC_BASE_URL"] != "https://relay.example.com" {
+		t.Fatalf("unexpected failover calls: %+v", fake.calls)
+	}
+}
+
+func TestChannelProxyConfigValidation(t *testing.T) {
+	cases := []struct {
+		name string
+		json string
+		want string
+	}{
+		{"bad_proxy_scheme", `{"providers":{"a":{"backend":"claude","channels":[{"name":"p","require_proxy":"socks5://127.0.0.1:17891"}]}},"default_provider":"a"}`, "http(s)://host:port"},
+		{"lease_without_proxy", `{"providers":{"a":{"backend":"claude","channels":[{"name":"p","proxy_lease_file":"/tmp/lease.json"}]}},"default_provider":"a"}`, "requires require_proxy"},
+		{"rel_lease", `{"providers":{"a":{"backend":"claude","channels":[{"name":"p","require_proxy":"http://127.0.0.1:17891","proxy_lease_file":"lease.json"}]}},"default_provider":"a"}`, "must be absolute"},
+		{"bad_probe_host", `{"providers":{"a":{"backend":"claude","channels":[{"name":"p","require_proxy":"http://127.0.0.1:17891","proxy_probe_host":"no-port"}]}},"default_provider":"a"}`, "host:port"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := t.TempDir()
+			if err := os.WriteFile(filepath.Join(d, "duet.json"), []byte(tc.json), 0600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := loadDuetConfig(d)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
 	}
 }

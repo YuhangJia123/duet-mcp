@@ -53,6 +53,7 @@ Duet 废除了旧版分散的 `host.json`、`policies.json`、`modules.json`，�
     - `name`：渠道标识（槽位锁目录位于 `state/slots/<provider>__<channel>/`）。
     - `max_concurrency`：该渠道独立并发上限（例如官方 Pro 设 `2`，备用中转 API 设 `50`）。
     - `env` / `unset_env` / `settings_file`：子进程级环境变量注入与清理（直连官方订阅时通过 `unset_env` 清掉 `ANTHROPIC_BASE_URL`/`ANTHROPIC_AUTH_TOKEN` 走 Keychain，备用渠道通过 `env` 或 `settings_file` 注入中转地址与密钥，互不污染 `home/settings.json`）。
+    - `require_proxy` / `proxy_lease_file` / `proxy_probe_host`（可选，**严格 Fail-Closed 反向隧道门禁**）：要求该渠道必须经指定 `http(s)://host:port` 代理转发才允许启用。每次领槽与启动前实时校验租约进程存活并经该代理执行 `HTTP CONNECT` 端到端握手（绝不从本机直连探测）；隧道断开或上游代理不可用时立即跳过本渠道顺延至下一渠道；运行期间强制锁死 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` 与 `NO_PROXY=127.0.0.1,localhost,::1`，断线只报代理拒绝连接、绝不回退直连，并自动顺延切备。
     - `model` / `effort`：可选的按渠道覆盖模型与推理档位。
     - `cooldown_sec`：遇 429 / 额度耗尽后的自动冷却秒数（默认 `300`，跨客户端持久化到 `state/cooldowns/`）。
     - `disabled`：设为 `true` 临时停用该渠道。

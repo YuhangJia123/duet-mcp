@@ -113,8 +113,16 @@ func duet(args []string) error {
 				if ch.Disabled {
 					state = "disabled"
 				}
-				fmt.Printf("  channel[%d]=%s max_concurrency=%d model=%s endpoint=%s cooldown=%ds state=%s\n",
-					i+1, ch.Name, ch.MaxConcurrency, model, channelDoctorEndpoint(ch), ch.CooldownSec, state)
+				proxyNote := ""
+				if ch.RequireProxy != "" {
+					pstate := "down"
+					if probeChannelProxy(ch) {
+						pstate = "up"
+					}
+					proxyNote = fmt.Sprintf(" proxy=%s(%s)", ch.RequireProxy, pstate)
+				}
+				fmt.Printf("  channel[%d]=%s max_concurrency=%d model=%s endpoint=%s%s cooldown=%ds state=%s\n",
+					i+1, ch.Name, ch.MaxConcurrency, model, channelDoctorEndpoint(ch), proxyNote, ch.CooldownSec, state)
 			}
 		}
 		return firstErr

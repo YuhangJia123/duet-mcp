@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/buerka/codex-mcp/internal/backends/claude"
 	"github.com/buerka/codex-mcp/internal/backends/codex"
@@ -27,6 +30,9 @@ type ChannelConfig struct {
 	Env            map[string]string `json:"env,omitempty"`
 	UnsetEnv       []string          `json:"unset_env,omitempty"`
 	SettingsFile   string            `json:"settings_file,omitempty"`
+	RequireProxy   string            `json:"require_proxy,omitempty"`
+	ProxyLeaseFile string            `json:"proxy_lease_file,omitempty"`
+	ProxyProbeHost string            `json:"proxy_probe_host,omitempty"`
 	CooldownSec    int               `json:"cooldown_sec,omitempty"`
 	Disabled       bool              `json:"disabled,omitempty"`
 }
@@ -155,6 +161,29 @@ func (c *DuetConfig) normalizeAndValidate() error {
 					}
 					if st, err := os.Stat(ch.SettingsFile); err != nil || st.IsDir() {
 						return fmt.Errorf("duet.json: provider %q channel %q settings_file unavailable: %s", name, ch.Name, ch.SettingsFile)
+					}
+				}
+				if ch.RequireProxy != "" {
+					u, err := url.Parse(ch.RequireProxy)
+					if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.Port() == "" {
+						return fmt.Errorf("duet.json: provider %q channel %q require_proxy must be http(s)://host:port", name, ch.Name)
+					}
+				}
+				if ch.ProxyLeaseFile != "" {
+					if ch.RequireProxy == "" {
+						return fmt.Errorf("duet.json: provider %q channel %q proxy_lease_file requires require_proxy", name, ch.Name)
+					}
+					if !filepath.IsAbs(ch.ProxyLeaseFile) {
+						return fmt.Errorf("duet.json: provider %q channel %q proxy_lease_file must be absolute", name, ch.Name)
+					}
+				}
+				if ch.ProxyProbeHost != "" {
+					if ch.RequireProxy == "" {
+						return fmt.Errorf("duet.json: provider %q channel %q proxy_probe_host requires require_proxy", name, ch.Name)
+					}
+					host, port, err := net.SplitHostPort(strings.TrimSpace(ch.ProxyProbeHost))
+					if err != nil || host == "" || port == "" {
+						return fmt.Errorf("duet.json: provider %q channel %q proxy_probe_host must be host:port", name, ch.Name)
 					}
 				}
 				if ch.CooldownSec < 0 || ch.CooldownSec > 86400 {
