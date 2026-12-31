@@ -25,7 +25,9 @@
 | 7 | **红线逐条门禁**：build 与 verify 的交付必须有 `#1`～`#8` 各一行「涉及/不涉及」，缺哪条在 `duet_summary` 标 `redlines=MISSING#n`；scout 缺现场地图标 `map=MISSING` | `control.go` |
 | 8 | **git 只读校验（不依赖沙箱）**：只读任务开工前后各拍一次 git 工作区快照（私有临时 index，不动项目 index），有改动标 `readonly=VIOLATED` 并列出文件；没有 git 或不是仓库标 `readonly=UNCHECKED` | `guard.go` |
 | 9 | 只维护一份 MCP Skill；删掉 Codex 原生子代理版本 | `skill.go`、`prompts/tools/mcp.txt` |
-| 10 | 架构文档第三章改为指向 `rules.txt` / `dispatch.txt`，不再复述；2.1、4.2 补上 scout 与 git 校验 | `docs/architecture-blueprint.md` |
+| 10 | 沙箱可选：provider 写 `"sandbox": "off"` 时 Codex 以无沙箱参数启动（取代外部 `codex-no-bwrap` 包装脚本）；只读靠权限 + git 校验；`readonly=VIOLATED` 的 verify 结论作废 | `settings.go`、`internal/backends/codex/args.go` |
+| 11 | 修改期间派审计看现场照旧允许（工作流约定，引擎不加锁）；此时 git 校验标 `readonly=UNCHECKED`（改动来源无法区分），不冤枉审计 | `internal/jobs/manager.go`、`guard.go` |
+| 12 | 架构文档第三章改为指向 `rules.txt` / `dispatch.txt`，不再复述；2.1、4.2 补上 scout 与 git 校验 | `docs/architecture-blueprint.md` |
 
 **注入长度（字符）**
 
@@ -49,17 +51,16 @@
 2. **每条一行，允许「不涉及」**。「#5 不涉及：本次没碰配置」一行就够，只有「涉及」才需要写做法和证据位置。逐条覆盖保留下来，成本却很低，也能挡住整段套话。
 3. **引擎检查有没有漏条**（已落地 #7）。缺哪条，主聊天在 `duet_summary` 上直接看到 `redlines=MISSING#3`，可以 steer 让 worker 补上，不用自己逐份读报告去查。
 4. **主聊天的三步走用固定格式写出来**。3.1 红线八行、3.2 分类表、3.3 检查项，写进计划文档或本轮回复，派单时引用，不在每张派单里重抄。主聊天的输出引擎拦不住，固定格式是最可靠的办法。
-5. **可选的下一步**：worker 想结束时，用 Stop hook 检查回执；缺红线行就拦下来要求补齐，等于在 worker 交付前自动返工一次。见待办 4。
+5. **可选的下一步**：worker 想结束时，用 Stop hook 检查回执；缺红线行就拦下来要求补齐，等于在 worker 交付前自动返工一次。见待办 3。
 
 ## 四、待办
 
-1. **在真机上冒烟**：在 Mac / Antigravity 上跑 `install-mac.sh` 和一次 scout → build 接力，看 `readonly=`、`redlines=` 标牌是否正常显示。
-2. **git 校验的误报**：只读任务不参与同目录写锁，期间如果同目录有可写 build 在跑，它的改动也会被记到只读任务头上。目前在 `readonly.txt` 里提示「先用 duet_list 核对来源」；如果误报多，可以让引擎在快照期间记录同 cwd 的写任务。
-3. **git 校验的开销**：快照会对整个工作区做一次 `git add -A`（写进项目 `.git/objects` 的只是可回收的松散对象），超大仓库每单可能多花几秒；不在 `.gitignore` 里的大数据文件会更慢。如有需要，可以给 duet.json 加开关。
-4. **Stop hook 回执自检**（建议三-5）：需要先确认 Codex / Claude 的 Stop 事件能不能拿到最后一条消息。
-5. **剩余重复**：「四类防御净增」还出现 7 次，多数已经是引用而非复述，可以再压一轮。
-6. **`focus` 坐标校验字段（可选）**：派单时校验施工单里的路径和符号是否存在，写错当场报错。先观察施工单写错坐标的频率再决定。
-7. **旧版 Python 那套**（`mcp/runtime`、`skill/adapters`、`build.py`）是否删除，待定。
+1. **在真机上冒烟**：在 Mac / Antigravity 上跑 `install-mac.sh` 和一次 scout → build 接力，看 `readonly=`、`redlines=` 标牌是否正常显示；在禁用 bwrap 的机器上把 `duet.json` 的 `cli` 指回真正的 codex、provider 加 `"sandbox": "off"`，删掉 `codex-no-bwrap`，重派一次 verify。
+2. **git 校验的开销**：快照会对整个工作区做一次 `git add -A`（写进项目 `.git/objects` 的只是可回收的松散对象），超大仓库每单可能多花几秒；不在 `.gitignore` 里的大数据文件会更慢。如有需要，可以给 duet.json 加开关。
+3. **Stop hook 回执自检**（建议三-5）：需要先确认 Codex / Claude 的 Stop 事件能不能拿到最后一条消息。
+4. **剩余重复**：「四类防御净增」还出现 7 次，多数已经是引用而非复述，可以再压一轮。
+5. **`focus` 坐标校验字段（可选）**：派单时校验施工单里的路径和符号是否存在，写错当场报错。先观察施工单写错坐标的频率再决定。
+6. **旧版 Python 那套**（`mcp/runtime`、`skill/adapters`、`build.py`）是否删除，待定。
 
 ## 五、待你确认
 

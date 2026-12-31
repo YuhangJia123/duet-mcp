@@ -42,6 +42,8 @@ type RunSpec struct {
 	EnableHooks      bool
 	Cwd              string
 	Sandbox          string
+	NoOSSandbox      bool // backend must not start its OS sandbox; permissions still apply
+	SharedCwd        bool // a writable job was running in Cwd when this read-only run started
 	Network          bool
 	Model            string
 	Profile          string

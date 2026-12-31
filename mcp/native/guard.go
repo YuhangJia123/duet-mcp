@@ -33,8 +33,10 @@ func (g readOnlyGuard) Run(ctx context.Context, s worker.RunSpec, h worker.Hooks
 			changed, e := gitOut(s.Cwd, nil, "diff-tree", "-r", "--name-status", "--relative", before, after)
 			if e != nil {
 				err = e
+			} else if changed != "" && s.SharedCwd {
+				note = "UNCHECKED 同目录有可写任务同时在跑，改动来源无法区分\n" + changed
 			} else if changed != "" {
-				note = "VIOLATED 只读任务运行期间项目文件被改动（若同目录同时有可写任务，先用 duet_list 核对来源）\n" + changed
+				note = "VIOLATED 只读任务运行期间项目文件被改动\n" + changed
 			}
 		}
 	}

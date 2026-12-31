@@ -103,14 +103,18 @@ func BuildArgs(spec worker.RunSpec) []string {
 		args = append(args, "--add-dir", dir)
 	}
 
-	switch spec.Sandbox {
-	case "workspace-write":
+	switch {
+	case spec.NoOSSandbox && spec.Sandbox != "":
+		// The host cannot start Codex's sandbox (e.g. bwrap namespaces disabled):
+		// run unsandboxed and leave read-only to the git guard.
+		args = append(args, "--dangerously-bypass-approvals-and-sandbox")
+	case spec.Sandbox == "workspace-write":
 		// --approve-for-me implies workspace-write and conflicts with -s.
 		args = append(args, "--approve-for-me",
 			"-c", fmt.Sprintf("sandbox_workspace_write.network_access=%t", spec.Network))
-	case "danger-full-access":
+	case spec.Sandbox == "danger-full-access":
 		args = append(args, "--dangerously-bypass-approvals-and-sandbox")
-	case "read-only":
+	case spec.Sandbox == "read-only":
 		args = append(args, "-s", "read-only")
 	}
 
@@ -131,11 +135,10 @@ func resumeArgs(spec worker.RunSpec) []string {
 	if spec.Model != "" {
 		args = append(args, "-m", spec.Model)
 	}
-	if spec.Sandbox == "workspace-write" {
-		args = append(args, "--approve-for-me")
-	}
-	if spec.Sandbox == "danger-full-access" {
+	if spec.NoOSSandbox && spec.Sandbox != "" || spec.Sandbox == "danger-full-access" {
 		args = append(args, "--dangerously-bypass-approvals-and-sandbox")
+	} else if spec.Sandbox == "workspace-write" {
+		args = append(args, "--approve-for-me")
 	}
 
 	args = append(args, "resume", "--all")
@@ -145,8 +148,9 @@ func resumeArgs(spec worker.RunSpec) []string {
 	if spec.OutputSchemaPath != "" {
 		args = append(args, "--output-schema", spec.OutputSchemaPath)
 	}
-	switch spec.Sandbox {
-	case "workspace-write":
+	switch {
+	case spec.NoOSSandbox:
+	case spec.Sandbox == "workspace-write":
 		args = append(args,
 			"-c", `sandbox_mode="workspace-write"`,
 			"-c", fmt.Sprintf("sandbox_workspace_write.network_access=%t", spec.Network))
@@ -156,7 +160,7 @@ func resumeArgs(spec worker.RunSpec) []string {
 				args = append(args, "-c", "sandbox_workspace_write.writable_roots="+string(b))
 			}
 		}
-	case "read-only":
+	case spec.Sandbox == "read-only":
 		args = append(args, "-c", `sandbox_mode="read-only"`)
 	}
 

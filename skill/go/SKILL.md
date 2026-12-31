@@ -38,7 +38,7 @@ build 与 verify 的交付必须含【红线核查】：#1 到 #8 各占一行�
 三步走写进计划文档或本轮回复，派单时引用，不在每张派单里重抄。
 
 分工：mode = build（可写构建）| verify（只读审计）| scout（只读侦察，只交现场地图，固定 leaf）；scope = coordinator（总包，可派 leaf）| leaf（叶子，禁转派）。最多 2 层，明确小活直派 leaf。
-并行：共享接口未解耦先串行锁定；写集、测试集与运行时状态完全互斥的任务用 depends_on 并行（阻塞不占 API 槽，上游失败级联取消）；同一核心文件的重活按窄上下文分波串行，不硬塞给一个 worker。只读不依赖沙箱：scout、verify 与只读任务由引擎在开工前后各拍一次 git 工作区快照比对，期间改动项目文件即标 readonly=VIOLATED 并列出文件；项目须是 git 仓库（非仓库先 git init），否则标 readonly=UNCHECKED。并行写入不依赖命名空间沙箱，统一用独立 git 工作树隔离。断线先核对任务列表、UID 与现场，严禁盲目重派。
+并行：共享接口未解耦先串行锁定；写集、测试集与运行时状态完全互斥的任务用 depends_on 并行（阻塞不占 API 槽，上游失败级联取消）；同一核心文件的重活按窄上下文分波串行，不硬塞给一个 worker。只读靠 git 与权限、不靠沙箱（沙箱可在 duet.json 按 provider 关闭）：scout、verify 与只读任务由引擎在开工前后各拍一次 git 工作区快照比对，改动项目文件即标 readonly=VIOLATED 并列出文件，该 verify 结论作废须重派；修改期间派审计看现场是允许的，此时改动来源无法区分，标 readonly=UNCHECKED；项目须是 git 仓库（非仓库先 git init）。并行写入不依赖命名空间沙箱，统一用独立 git 工作树隔离。断线先核对任务列表、UID 与现场，严禁盲目重派。
 
 施工单：build 派单写目标文件路径 + 函数/类/符号名（行号仅作辅助，会随前序改动漂移，以符号为准）、必保接口与不改范围、验收命令；只写坐标不贴代码，由 worker 开工时读取最新代码。已掌握的定位必须写进去；派单方不为写施工单专门通读代码，位置不清先派 scout，结束后把它的 job+uid 经 context_from 交给 build，由服务端注入原文，派单方不转述。scout 做了一半被停也要接力，不让下一单从零重读。verify 一律冷启动，不接收任何前序交付。
 
@@ -81,7 +81,7 @@ build 与 verify 的交付必须含【红线核查】：#1 到 #8 各占一行�
 派单参数：mode（build | verify | scout）、绝对 cwd、prompt（build 写施工单）、可选 scope（build / verify 默认 coordinator，明确小活传 leaf 自动退化 1 层；scout 固定 leaf）、可选 depends_on、可选 context_from（仅 build：已结束任务的 [{job,uid}]，UID 从 duet_watch / duet_list 取；任务编号会回收重用，所以必须带 uid；须同 cwd，未结束会被拒）。默认用 CPU，仅在已配置 GPU 且用户明确授权时传 gpu_ids。timeout_sec：coordinator 默认 1800（用户明确不限时传 0），leaf 默认 300。
 每个 listen 票据只启动一次 ~/.local/bin/duet listen TICKET。正常监听不轮询，监听不可用时每 300 秒最多查一次，用户询问时立即查 duet_watch(jobs=[短号],wait_sec=0)。
 重连先用 duet_list 和 duet_watch 核对 UID、依赖和目录。补充要求用 duet_steer(job,uid,message) 并核实 steer_hook；加时用 duet_time(job,uid,add_sec)；立即停止（同时级联取消下游）用 duet_cancel。
-收结果先看 duet_summary 的门禁标牌（verdict=、status=、approval=、redlines=、map=、readonly=；readonly=VIOLATED 表示只读任务改动了项目文件，由 git 前后快照判定、不依赖沙箱，UNCHECKED 表示无 git 或非 git 仓库未能校验），按需用 section="tree" 查任务树、section="work" 查增量工作日志、section="all" 展开证据；缺口再取 duet_result 或 duet_output。coordinator 断线后续接原会话用 thread_id，新会话接替失败任务用 replaces。仅确认服务故障且获授权后按故障交接流程启用 duet_handoff。
+收结果先看 duet_summary 的门禁标牌（verdict=、status=、approval=、redlines=、map=、readonly=；readonly=VIOLATED 表示只读任务改动了项目文件（git 前后快照判定，不依赖沙箱），该 verify 结论作废须重派；UNCHECKED 表示同目录有 build 同时在跑、或无 git / 非 git 仓库，未能校验），按需用 section="tree" 查任务树、section="work" 查增量工作日志、section="all" 展开证据；缺口再取 duet_result 或 duet_output。coordinator 断线后续接原会话用 thread_id，新会话接替失败任务用 replaces。仅确认服务故障且获授权后按故障交接流程启用 duet_handoff。
 【主聊天分批闭环（强制执行）】
 1. 批前：按调度规则写出三步走（3.1 红线逐条、3.2 分类表、3.3 派单检查），再用小白听得懂的大白话向用户汇报 4 件事：① 本批改什么、为什么改；② 动哪几块、明确不动哪几块；③ 怎么分批与串并行（含依赖顺序）；④ 怎么验收（跑哪些实测、看什么指标）。遇重大架构分岔、破坏性变更或方案取舍时停等用户拍板，其余汇报后顺滑推进。worker 慢时改进施工单或先派 scout，不因此改由主聊天亲自写功能代码。
 2. 送审：按调度规则多路并行终审；主聊天同步完成 3.3 送审自检，与审计报告逐条合账、反向复核，直至全员 VERDICT: PASS。

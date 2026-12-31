@@ -31,6 +31,7 @@ type Request struct {
 	Prompt           string
 	Cwd              string
 	Sandbox          string
+	NoOSSandbox      bool // provider runs without its OS sandbox
 	Network          bool
 	Model            string
 	Profile          string
@@ -215,6 +216,7 @@ func (m *Manager) Submit(req Request) (Snapshot, error) {
 		EnableHooks:      req.EnableHooks,
 		Cwd:              req.Cwd,
 		Sandbox:          req.Sandbox,
+		NoOSSandbox:      req.NoOSSandbox,
 		Network:          req.Network,
 		Model:            req.Model,
 		Profile:          req.Profile,
@@ -421,6 +423,7 @@ func (m *Manager) schedule() {
 				j.slot = slot
 				j.state = Starting
 				j.started = time.Now()
+				j.spec.SharedCwd = j.spec.Sandbox == "read-only" && m.writerActiveLocked(j.spec.Cwd)
 				m.active++
 				m.cwdActive[j.spec.Cwd]++
 				m.wg.Add(1)
@@ -907,4 +910,15 @@ func (m *Manager) Done(id, uid string) (<-chan struct{}, bool) {
 		return nil, false
 	}
 	return j.done, true
+}
+
+// writerActiveLocked reports whether a writable job is running in cwd. Read-only
+// runs may share a cwd with one by design, so their git check must know it.
+func (m *Manager) writerActiveLocked(cwd string) bool {
+	for _, o := range m.jobs {
+		if o.spec.Cwd == cwd && o.spec.Sandbox != "read-only" && (o.state == Starting || o.state == Running) {
+			return true
+		}
+	}
+	return false
 }

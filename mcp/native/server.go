@@ -281,6 +281,7 @@ func (a *App) Run(ctx context.Context, req *mcp.CallToolRequest, in RunIn) (*mcp
 		EnableHooks:      managed.enableHooks,
 		Cwd:              cwd,
 		Sandbox:          sandbox,
+		NoOSSandbox:      provCfg.Sandbox == "off",
 		Network:          network,
 		Model:            in.Model,
 		Profile:          in.Profile,

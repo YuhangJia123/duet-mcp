@@ -183,3 +183,19 @@ func indexOf(args []string, want string) int {
 	}
 	return -1
 }
+
+func TestBuildArgsWithoutOSSandbox(t *testing.T) {
+	for _, sb := range []string{"read-only", "workspace-write"} {
+		for _, thread := range []string{"", "0199f3c2-0000-7000-8000-000000000001"} {
+			args := BuildArgs(worker.RunSpec{Cwd: "/repo", Sandbox: sb, NoOSSandbox: true, ThreadID: thread, FinalPath: "/f"})
+			if !contains(args, "--dangerously-bypass-approvals-and-sandbox") || contains(args, "-s") || contains(args, "--approve-for-me") {
+				t.Fatalf("sandbox=%s thread=%q: %v", sb, thread, args)
+			}
+			for _, a := range args {
+				if len(a) > 12 && a[:12] == "sandbox_mode" {
+					t.Fatalf("sandbox_mode left in unsandboxed resume: %v", args)
+				}
+			}
+		}
+	}
+}

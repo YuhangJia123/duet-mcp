@@ -46,6 +46,9 @@ type ProviderConfig struct {
 	Effort         string          `json:"effort,omitempty"`
 	MaxConcurrency int             `json:"max_concurrency,omitempty"`
 	Channels       []ChannelConfig `json:"channels,omitempty"`
+	// Sandbox "off" runs the CLI without its OS sandbox (hosts where it cannot
+	// start); read-only work is then held by permissions and the git guard.
+	Sandbox string `json:"sandbox,omitempty"`
 }
 
 // DuetConfig is the single source of truth loaded from ~/.local/share/duet/duet.json.
@@ -207,6 +210,9 @@ func (c *DuetConfig) normalizeAndValidate() error {
 			if env := os.Getenv("CLAUDE_BIN"); env != "" {
 				p.CLI = env
 			}
+		}
+		if p.Sandbox != "" && p.Sandbox != "off" {
+			return fmt.Errorf("duet.json: provider %q sandbox must be \"off\" or omitted", name)
 		}
 		c.Providers[name] = p
 	}

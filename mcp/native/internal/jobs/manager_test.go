@@ -632,3 +632,31 @@ type runnerFunc func(ctx context.Context, spec worker.RunSpec, hooks worker.Hook
 func (f runnerFunc) Run(ctx context.Context, spec worker.RunSpec, hooks worker.Hooks) (worker.RunResult, error) {
 	return f(ctx, spec, hooks)
 }
+
+func TestReadOnlyRunKnowsSharedCwd(t *testing.T) {
+	cwd := t.TempDir()
+	writer := &fakeRunner{gate: make(chan struct{}), started: make(chan struct{}, 1)}
+	m := testManager(t, &fakeRunner{}, func(c *config.Config) { c.MaxConcurrency = 4 })
+	if _, err := m.Submit(Request{Runner: writer, Mode: "build", Prompt: "w", Cwd: cwd, Sandbox: "workspace-write"}); err != nil {
+		t.Fatal(err)
+	}
+	<-writer.started
+	shared := &fakeRunner{}
+	s, err := m.Submit(Request{Runner: shared, Mode: "verify", Prompt: "r", Cwd: cwd, Sandbox: "read-only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := m.Wait(context.Background(), s.ID, 2*time.Second); !ok || got.State != Succeeded {
+		t.Fatalf("read-only run during write: %+v", got)
+	}
+	close(writer.gate)
+	alone := &fakeRunner{}
+	s, err = m.Submit(Request{Runner: alone, Mode: "verify", Prompt: "r", Cwd: t.TempDir(), Sandbox: "read-only"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Wait(context.Background(), s.ID, 2*time.Second)
+	if !shared.specs[0].SharedCwd || alone.specs[0].SharedCwd {
+		t.Fatalf("shared=%v alone=%v", shared.specs[0].SharedCwd, alone.specs[0].SharedCwd)
+	}
+}

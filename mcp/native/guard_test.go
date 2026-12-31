@@ -35,15 +35,17 @@ func TestReadOnlyGuard(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, cwd, write, flag, path string
+		shared                       bool
 	}{
-		{"clean", repo, "", "", ""},
-		{"violated", repo, "sneaky.go", " readonly=VIOLATED", "sneaky.go"},
-		{"no git", t.TempDir(), "", " readonly=UNCHECKED", ""},
+		{"clean", repo, "", "", "", false},
+		{"violated", repo, "sneaky.go", " readonly=VIOLATED", "sneaky.go", false},
+		{"shared cwd", repo, "builder.go", " readonly=UNCHECKED", "builder.go", true},
+		{"no git", t.TempDir(), "", " readonly=UNCHECKED", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			final := filepath.Join(dir, "final.txt")
-			spec := worker.RunSpec{Mode: "scout", Sandbox: "read-only", Cwd: tc.cwd, FinalPath: final}
+			spec := worker.RunSpec{Mode: "scout", Sandbox: "read-only", Cwd: tc.cwd, FinalPath: final, SharedCwd: tc.shared}
 			if _, err := (readOnlyGuard{fileRunner{tc.write}}).Run(context.Background(), spec, worker.Hooks{}); err != nil {
 				t.Fatal(err)
 			}

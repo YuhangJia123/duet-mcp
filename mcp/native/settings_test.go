@@ -112,6 +112,7 @@ func TestLoadDuetConfigRejectsInvalid(t *testing.T) {
 		{"rel_home", `{"providers":{"a":{"backend":"codex","home":"rel/dir"}},"default_provider":"a"}`, "absolute"},
 		{"missing_home", `{"providers":{"a":{"backend":"codex","home":"/nonexistent-duet-pool-xyz"}},"default_provider":"a"}`, "unavailable"},
 		{"bad_concurrency", `{"providers":{"a":{"backend":"codex","max_concurrency":300}},"default_provider":"a"}`, "1..256"},
+		{"bad_sandbox", `{"providers":{"a":{"backend":"codex","sandbox":"none"}},"default_provider":"a"}`, "sandbox must be"},
 		{"bad_override", `{"providers":{"a":{"backend":"codex"}},"default_provider":"a","overrides":{"leaf":"missing"}}`, "unknown provider"},
 	}
 	for _, tc := range cases {

@@ -107,6 +107,16 @@ Duet 废除了旧版分散的 `host.json`、`policies.json`、`modules.json`，�
 - **跨池零阻塞**：A 渠道满额不会阻塞路由到 B 渠道的任务；
 - **无人为硬上限**：彻底移除旧版写死的每单 `3` 并发与全局 `16` 上限，完全由 `max_concurrency`、同目录可写互斥与 `depends_on` 共同调度。
 
+### 没有沙箱的机器（`"sandbox": "off"`）
+
+有的机器起不了 CLI 自带的操作系统沙箱（例如 Linux 禁用了 user namespace，Codex 报 `bwrap: Creating new namespace failed`）。在对应 provider 里加 `"sandbox": "off"`，Duet 会直接以无沙箱参数启动该 CLI，不需要任何外部包装脚本：
+
+```json
+"codex-primary": { "backend": "codex", "cli": "/absolute/path/to/codex", "sandbox": "off" }
+```
+
+此时只读由两层兜底：后端权限（Claude 后端禁用 Edit/Write；Codex 无工具级权限，只有提示词约束）与 git 前后快照校验（改动即 `readonly=VIOLATED`）。可写任务没有沙箱时能写到 `cwd` 之外，这是该机器本身的限制。
+
 ## 2. Codex 与反重力共用同一份 `duet.json`
 
 反重力按 [接入指南](antigravity.md) 配置 `args: ["serve", "antigravity"]`。若 Codex 也希望通过 MCP 调用 Duet：
