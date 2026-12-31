@@ -27,7 +27,8 @@
 | 9 | 只维护一份 MCP Skill；删掉 Codex 原生子代理版本 | `skill.go`、`prompts/tools/mcp.txt` |
 | 10 | 沙箱可选：provider 写 `"sandbox": "off"` 时 Codex 以无沙箱参数启动（取代外部 `codex-no-bwrap` 包装脚本）；只读靠权限 + git 校验；`readonly=VIOLATED` 的 verify 结论作废 | `settings.go`、`internal/backends/codex/args.go` |
 | 11 | 修改期间派审计看现场照旧允许（工作流约定，引擎不加锁）；此时 git 校验标 `readonly=UNCHECKED`（改动来源无法区分），不冤枉审计 | `internal/jobs/manager.go`、`guard.go` |
-| 12 | 架构文档第三章改为指向 `rules.txt` / `dispatch.txt`，不再复述；2.1、4.2 补上 scout 与 git 校验 | `docs/architecture-blueprint.md` |
+| 12 | 3 分钟早检：首次 `duet listen` 在任务运行满 3 分钟仍未结束时提前返回一次 `EARLY_CHECK` 快照，主聊天核对是否正常运行后再 listen 一次；状态行新增 `elapsed=` | `cli.go`、`server.go`、`prompts/tools/managed.txt` |
+| 13 | 架构文档第三章改为指向 `rules.txt` / `dispatch.txt`，不再复述；2.1、4.2 补上 scout 与 git 校验 | `docs/architecture-blueprint.md` |
 
 **注入长度（字符）**
 

@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -258,6 +259,7 @@ func connectTicket(ctx context.Context, home, ticket string, f *Fallback) error 
 		}
 		return t.Text, nil
 	}
+	armed, elapsed, first := false, -1, true
 	for {
 		if f != nil {
 			line, err := call("duet_handoff", f)
@@ -275,7 +277,14 @@ func connectTicket(ctx context.Context, home, ticket string, f *Fallback) error 
 			}
 			continue
 		}
-		line, e := call("duet_watch", WatchInput{Jobs: []string{parts[1]}, Wait: 30})
+		wait := 30
+		if first {
+			wait = 0 // learn the run time before choosing how long to wait
+		} else if armed && elapsed < earlyCheck {
+			wait = min(wait, earlyCheck-max(elapsed, 0))
+		}
+		first = false
+		line, e := call("duet_watch", WatchInput{Jobs: []string{parts[1]}, Wait: wait})
 		if e != nil {
 			return e
 		}
@@ -294,5 +303,26 @@ func connectTicket(ctx context.Context, home, ticket string, f *Fallback) error 
 			fmt.Println(s)
 			return nil
 		}
+		// Early check: a listener that saw the job before its third minute
+		// returns once at that mark so the dispatcher can confirm it runs normally.
+		elapsed = -1
+		for _, f := range fields {
+			if v, ok := strings.CutPrefix(f, "elapsed="); ok {
+				elapsed, _ = strconv.Atoi(strings.TrimSuffix(v, "s"))
+			}
+		}
+		if elapsed < earlyCheck {
+			armed = true
+		} else if armed {
+			s, e := call("duet_summary", Key{parts[1], parts[2]})
+			if e != nil {
+				return e
+			}
+			fmt.Println("EARLY_CHECK 任务已运行满 3 分钟仍在进行，本次监听提前返回。核对是否正常后对同一票据再 listen 一次（不再早检）。\n" + s)
+			return nil
+		}
 	}
 }
+
+// earlyCheck is when a fresh listener wakes the dispatcher once (seconds of run time).
+var earlyCheck = 180

@@ -600,6 +600,9 @@ func resultHeader(s jobs.Snapshot, offset int) string {
 
 func statusLine(s jobs.Snapshot) string {
 	parts := []string{"job=" + s.ID, string(s.State), "uid=" + s.UID, remaining(s)}
+	if s.State == jobs.Running && !s.Started.IsZero() {
+		parts = append(parts, fmt.Sprintf("elapsed=%ds", int(time.Since(s.Started)/time.Second)))
+	}
 	if s.Scope != "" {
 		parts = append(parts, "scope="+s.Scope)
 	}

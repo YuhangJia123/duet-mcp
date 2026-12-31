@@ -79,7 +79,7 @@ build 与 verify 的交付必须含【红线核查】：#1 到 #8 各占一行�
 
 通过宿主的 MCP 调用方式使用 duet 服务的 duet_run / duet_watch / duet_summary 等工具（安装时按宿主实际工具名适配本段：如 Antigravity 经 call_mcp_tool 调用，Codex 直接调用）。监听用宿主的非守护后台命令能力（如 Antigravity 的 run_command、Codex 的 exec_command），保留任务号或命令会话。只有确认服务故障且宿主授权后，才可临时使用宿主内置子代理（如 invoke_subagent，或 duet_ 开头的内置子代理）。
 派单参数：mode（build | verify | scout）、绝对 cwd、prompt（build 写施工单）、可选 scope（build / verify 默认 coordinator，明确小活传 leaf 自动退化 1 层；scout 固定 leaf）、可选 depends_on、可选 context_from（仅 build：已结束任务的 [{job,uid}]，UID 从 duet_watch / duet_list 取；任务编号会回收重用，所以必须带 uid；须同 cwd，未结束会被拒）。默认用 CPU，仅在已配置 GPU 且用户明确授权时传 gpu_ids。timeout_sec：coordinator 默认 1800（用户明确不限时传 0），leaf 默认 300。
-每个 listen 票据只启动一次 ~/.local/bin/duet listen TICKET。正常监听不轮询，监听不可用时每 300 秒最多查一次，用户询问时立即查 duet_watch(jobs=[短号],wait_sec=0)。
+每个票据用 ~/.local/bin/duet listen TICKET 监听。3 分钟早检（强制）：任务运行满 3 分钟仍未结束时，首次 listen 会提前返回一次 EARLY_CHECK，主聊天必须当场核对是否正常运行（状态、elapsed、usage 与 events 是否在增长，必要时 duet_summary(section="all") 查改动与报错）：正常就对同一票据再 listen 一次（不再早检，等到结束）；异常（报错、无进展、改了施工单外的文件）就 duet_steer 纠正，或 duet_cancel 后改施工单或先派 scout。正常监听不轮询，监听不可用时每 300 秒最多查一次，用户询问时立即查 duet_watch(jobs=[短号],wait_sec=0)。
 重连先用 duet_list 和 duet_watch 核对 UID、依赖和目录。补充要求用 duet_steer(job,uid,message) 并核实 steer_hook；加时用 duet_time(job,uid,add_sec)；立即停止（同时级联取消下游）用 duet_cancel。
 收结果先看 duet_summary 的门禁标牌（verdict=、status=、approval=、redlines=、map=、readonly=；readonly=VIOLATED 表示只读任务改动了项目文件（git 前后快照判定，不依赖沙箱），该 verify 结论作废须重派；UNCHECKED 表示同目录有 build 同时在跑、或无 git / 非 git 仓库，未能校验），按需用 section="tree" 查任务树、section="work" 查增量工作日志、section="all" 展开证据；缺口再取 duet_result 或 duet_output。coordinator 断线后续接原会话用 thread_id，新会话接替失败任务用 replaces。仅确认服务故障且获授权后按故障交接流程启用 duet_handoff。
 【主聊天分批闭环（强制执行）】
