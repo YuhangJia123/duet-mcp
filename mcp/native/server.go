@@ -214,10 +214,11 @@ func (a *App) Run(ctx context.Context, req *mcp.CallToolRequest, in RunIn) (*mcp
 	var acquireSlot func() (*os.File, error)
 	var jobRunner worker.Runner
 	if provBackend != nil && len(a.backends) > 0 {
+		guarded := readOnlyGuard{provBackend}
 		if a.unified() && in.scope == "coordinator" {
-			jobRunner = &coordinator{base: provBackend, a: a}
+			jobRunner = &coordinator{base: guarded, a: a}
 		} else {
-			jobRunner = provBackend
+			jobRunner = guarded
 		}
 	}
 	if (a.unified() || a.route == "child") && a.home != "" && provName != "" {

@@ -64,14 +64,14 @@ Duet 只维护一份基于 MCP 的 Skill，Codex 与 Antigravity 共用；宿主
 
 ### 第 2 步：按场景直接说话
 
-Duet 内置 **`2×2` 正交分工**（`mode`: `build` 写代码 / `verify` 只读审计 × `scope`: `coordinator` 总包 / `leaf` 叶子）和原生 **`depends_on` 拓扑依赖**：
+Duet 内置**三模式 × 两层级分工**（`mode`: `build` 写代码 / `verify` 只读审计 / `scout` 只读侦察 × `scope`: `coordinator` 总包 / `leaf` 叶子；只读由 git 前后快照校验，不依赖沙箱）和原生 **`depends_on` 拓扑依赖**：
 
 | 你想做什么 | 直接对 AI 这样说 | 底层自动怎么跑 |
 | :--- | :--- | :--- |
 | **简单小活（1 层直派）** | `用 Duet 派一个只读叶子任务，找出这个仓库的测试命令和入口文件，先别改代码。` | 直接派 `mode=verify, scope=leaf`（用完即焚，不套总包） |
 | **复杂模块（2 层总包分包）** | `用 Duet 给这个大模块派一个总包，先看清代码再按目录拆分并行修改，联调测试全绿后交付。` | `mode=build, scope=coordinator`，总包自行拆 `leaf` 并联调 |
 | **先串行锁接口，再并行开发** | `用 Duet 先串行定好共享接口契约，再通过 depends_on 并行推进模块 A 和模块 B，最后统一跑独立只读审计。` | 前置未完下游阻塞且**不占 API 槽**；前置一完成立刻自动并行解锁 |
-| **先侦察再施工（省掉冷启动白读）** | `用 Duet 先派一个只读侦察叶子，查清要改的函数、行号和验收命令；结束后把它的结果用 context_from 交给 build 叶子去改。` | 侦察单只交现场地图；build 单按 `context_from=[{job,uid}]` 由服务端注入侦察原文，主聊天不转述，verify 仍冷启动 |
+| **先侦察再施工（省掉冷启动白读）** | `用 Duet 先派一个 scout 侦察，查清要改的函数、行号和验收命令；结束后把它的结果用 context_from 交给 build 叶子去改。` | `mode=scout`（只读、固定 leaf、只交现场地图）；build 单按 `context_from=[{job,uid}]` 由服务端注入侦察原文，主聊天不转述，verify 仍冷启动 |
 | **独立只读审计** | `用 Duet 对刚才的改动跑独立只读审计，检查有没有回归和防御性代码膨胀，最后给出 VERDICT。` | `mode=verify` 只读沙箱，回执顶部自动校验 `verdict=PASS\|FAIL\|INCOMPLETE` |
 | **在途补充 / 加时 / 断线续查** | `给正在跑的任务补充要求：顺便补空输入单测` / `再加 30 分钟` / `先查上次任务还在不在，别重派` | 自动走 `duet_steer`、`duet_time`、`duet_list` / `duet_watch` |
 

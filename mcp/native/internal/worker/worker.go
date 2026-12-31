@@ -32,7 +32,7 @@ type MCPServer struct {
 // RunSpec describes one non-interactive worker invocation using pure semantic
 // fields (zero CLI-specific argv flags).
 type RunSpec struct {
-	Mode             string // "build" | "verify" (empty for unmanaged standalone)
+	Mode             string // "build" | "verify" | "scout" (empty for unmanaged standalone)
 	Scope            string // "coordinator" | "leaf" (empty for unmanaged standalone)
 	GPU              []int
 	Prompt, Effort   string

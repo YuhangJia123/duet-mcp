@@ -23,7 +23,7 @@ func TestSharedSkill(t *testing.T) {
 	}
 	_, body, _ := strings.Cut(b.String(), "## 共同规则")
 	common, adapter, ok := strings.Cut(body, "## 工具接入")
-	if !ok || strings.Count(common, "### ") != 4 || strings.Contains(common, "codex_run") || strings.Contains(common, "duet_run") || !strings.Contains(adapter, "duet_run") || strings.Contains(adapter, "spawn_agent") {
+	if !ok || strings.Count(common, "### ") != 5 || strings.Contains(common, "codex_run") || strings.Contains(common, "duet_run") || !strings.Contains(adapter, "duet_run") || strings.Contains(adapter, "spawn_agent") {
 		t.Fatalf("common=%q adapter=%q", common, adapter)
 	}
 }
@@ -292,18 +292,21 @@ func TestContextFromInjectsPriorDelivery(t *testing.T) {
 	defer cancel()
 	defer mgr.Shutdown(ctx)
 
-	if _, _, e = a.assign(ctx, nil, Assignment{Mode: "verify", Scope: "leaf", Cwd: cwd, Prompt: "scout-marker"}); e != nil {
+	if _, _, e = a.assign(ctx, nil, Assignment{Mode: "scout", Scope: "coordinator", Cwd: cwd, Prompt: "x"}); e == nil {
+		t.Fatal("scout coordinator accepted")
+	}
+	if _, _, e = a.assign(ctx, nil, Assignment{Mode: "scout", Cwd: cwd, Prompt: "scout-marker"}); e != nil {
 		t.Fatal(e)
 	}
-	scout, ok := mgr.Wait(ctx, "verify-1", 5*time.Second)
-	if !ok || scout.State != jobs.Succeeded {
+	scout, ok := mgr.Wait(ctx, "scout-1", 5*time.Second)
+	if !ok || scout.State != jobs.Succeeded || scout.Scope != "leaf" || scout.Sandbox != "read-only" {
 		t.Fatalf("scout failed: %+v", scout)
 	}
-	ref := []Key{{Job: "verify-1", UID: scout.UID}}
+	ref := []Key{{Job: "scout-1", UID: scout.UID}}
 	for name, q := range map[string]Assignment{
 		"verify consumer": {Mode: "verify", Scope: "leaf", Cwd: cwd, Prompt: "x", ContextFrom: ref},
 		"unknown job":     {Mode: "build", Scope: "leaf", Cwd: cwd, Prompt: "x", ContextFrom: []Key{{Job: "build-9", UID: scout.UID}}},
-		"reused id":       {Mode: "build", Scope: "leaf", Cwd: cwd, Prompt: "x", ContextFrom: []Key{{Job: "verify-1", UID: "stale"}}},
+		"reused id":       {Mode: "build", Scope: "leaf", Cwd: cwd, Prompt: "x", ContextFrom: []Key{{Job: "scout-1", UID: "stale"}}},
 		"cwd mismatch":    {Mode: "build", Scope: "leaf", Cwd: other, Prompt: "x", ContextFrom: ref},
 	} {
 		if _, _, err := a.assign(ctx, nil, q); err == nil {
@@ -318,7 +321,7 @@ func TestContextFromInjectsPriorDelivery(t *testing.T) {
 		t.Fatalf("build failed: %+v", s)
 	}
 	got, _ := os.ReadFile(s.Paths.Final)
-	if !strings.Contains(string(got), "=== verify-1 mode=verify") || !strings.Contains(string(got), "scout-marker") {
+	if !strings.Contains(string(got), "=== scout-1 mode=scout") || !strings.Contains(string(got), "scout-marker") {
 		t.Fatalf("prior delivery not injected: %q", got)
 	}
 }
@@ -331,13 +334,17 @@ func TestReceiptGates(t *testing.T) {
 		body  string
 		want  string
 	}{
-		{"verify_pass", "verify", "【本步回归】无\nVERDICT: PASS\n", " verdict=PASS"},
-		{"verify_fail", "verify", "【验收缺口】bug\n**VERDICT: FAIL**\n", " verdict=FAIL"},
-		{"verify_incomplete", "verify", "证据不足\nVERDICT: INCOMPLETE", " verdict=INCOMPLETE"},
-		{"verify_missing", "verify", "看起来没问题", " verdict=MISSING_VERDICT"},
-		{"build_need_approval", "build", "STATUS: NEED_APPROVAL\n需要新增防御检查", " approval=NEED_APPROVAL"},
+		{"verify_pass", "verify", "【红线核查】\n#1 不涉及：x\n#2 不涉及：x\n#3 涉及：跑了单测\n#4 不涉及：x\n#5 不涉及：x\n#6 不涉及：x\n#7 不涉及：x\n#8 不涉及：x\nVERDICT: PASS\n", " verdict=PASS"},
+		{"verify_fail", "verify", "#1 不涉及：x\n#2 不涉及：x\n#3 涉及：跑了单测\n#4 不涉及：x\n#5 不涉及：x\n#6 不涉及：x\n#7 不涉及：x\n#8 不涉及：x\n【验收缺口】bug\n**VERDICT: FAIL**\n", " verdict=FAIL"},
+		{"verify_incomplete", "verify", "#1 不涉及：x\n#2 不涉及：x\n#3 涉及：跑了单测\n#4 不涉及：x\n#5 不涉及：x\n#6 不涉及：x\n#7 不涉及：x\n#8 不涉及：x\n证据不足\nVERDICT: INCOMPLETE", " verdict=INCOMPLETE"},
+		{"verify_missing", "verify", "#1 不涉及：x\n#2 不涉及：x\n#3 涉及：跑了单测\n#4 不涉及：x\n#5 不涉及：x\n#6 不涉及：x\n#7 不涉及：x\n#8 不涉及：x\n看起来没问题", " verdict=MISSING_VERDICT"},
+		{"verify_skipped_redlines", "verify", "#1 不涉及：x\n- #2 涉及：y\n#4 不涉及：x\n#5 不涉及\n#6 不涉及\n#7 不涉及\n#8 不涉及\nVERDICT: PASS", " verdict=PASS redlines=MISSING#3"},
+		{"build_need_approval", "build", "STATUS: NEED_APPROVAL\n需要新增防御检查\n#1 不涉及：x\n#2 不涉及：x\n#3 涉及：跑了单测\n#4 不涉及：x\n#5 不涉及：x\n#6 不涉及：x\n#7 不涉及：x\n#8 不涉及：x\n", " approval=NEED_APPROVAL"},
 		{"build_partial_and_approval", "build", "STATUS: PARTIAL\nSTATUS: NEED_APPROVAL\n说明", " status=PARTIAL approval=NEED_APPROVAL"},
-		{"build_clean", "build", "【完成】已改完", ""},
+		{"build_clean", "build", "【完成】已改完\n【红线核查】\n#1 不涉及：x\n#2 不涉及：x\n#3 涉及：跑了单测\n#4 不涉及：x\n#5 不涉及：x\n#6 不涉及：x\n#7 不涉及：x\n#8 不涉及：x\n", ""},
+		{"build_no_redlines", "build", "【完成】已改完", " redlines=MISSING#1,2,3,4,5,6,7,8"},
+		{"scout_map", "scout", "【现场地图】a.go:Foo L10-40", ""},
+		{"scout_no_map", "scout", "看了一圈", " map=MISSING"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -348,7 +355,7 @@ func TestReceiptGates(t *testing.T) {
 			got := receiptFlags(jobs.Snapshot{
 				State: jobs.Succeeded,
 				Mode:  tc.mode,
-				Paths: jobs.Paths{Final: p},
+				Paths: jobs.Paths{Dir: dir, Final: p},
 			})
 			if got != tc.want {
 				t.Fatalf("receiptFlags = %q, want %q", got, tc.want)

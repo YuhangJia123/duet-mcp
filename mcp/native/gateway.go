@@ -33,9 +33,9 @@ type hierarchy struct {
 
 func (a *App) unified() bool { return a.route == "antigravity" || a.route == "codex" }
 
-// Assignment is the unified 2x2 orthogonal dispatch schema (mode x scope + DAG depends_on).
+// Assignment is the unified dispatch schema (mode x scope + DAG depends_on).
 type Assignment struct {
-	Mode      string   `json:"mode" jsonschema:"build (可写构建/验证) 或 verify (严格只读核查/审计)"`
+	Mode      string   `json:"mode" jsonschema:"build (可写构建/验证)、verify (严格只读核查/审计) 或 scout (只读侦察，只交现场地图，固定 leaf)"`
 	Scope     string   `json:"scope,omitempty" jsonschema:"coordinator (总包: 可分派 leaf + 持久循环回收，主聊天默认) 或 leaf (叶子: 禁转派 + 用完即焚，子任务强制)"`
 	Cwd       string   `json:"cwd" jsonschema:"授权项目绝对目录"`
 	Prompt    string   `json:"prompt"`
@@ -55,9 +55,9 @@ type Assignment struct {
 }
 
 func gateway(a *App) *mcp.Server {
-	hint := "按 2x2 正交模型派单：mode=build|verify，scope=coordinator(复杂模块，默认)|leaf(明确小活直派，自动退化1层)。支持 depends_on 拓扑依赖。重连后先查列表和 UID。"
+	hint := "派单：mode=build|verify|scout(只读侦察，固定 leaf)，scope=coordinator(复杂模块，默认)|leaf(明确小活直派，自动退化1层)。支持 depends_on 拓扑依赖与 context_from 交付接力。重连后先查列表和 UID。"
 	if a.route == "child" {
-		hint = "按父任务授权派发 leaf 子任务（mode=build|verify，禁止 coordinator 递归转派）。支持 depends_on。权限=" + a.grant
+		hint = "按父任务授权派发 leaf 子任务（mode=build|verify|scout，禁止 coordinator 递归转派）。支持 depends_on 与 context_from。权限=" + a.grant
 	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "duet", Version: version}, &mcp.ServerOptions{Instructions: hint})
 	mcp.AddTool(s, &mcp.Tool{Name: "duet_run", Description: hint}, a.assign)
@@ -105,11 +105,18 @@ func (a *App) assign(ctx context.Context, r *mcp.CallToolRequest, q Assignment) 
 	if e != nil {
 		return ToolError(e)
 	}
-	if q.Mode != "build" && q.Mode != "verify" {
-		return ToolError(fmt.Errorf("mode must be build or verify"))
+	if _, ok := modeProfiles[q.Mode]; !ok {
+		return ToolError(fmt.Errorf("mode must be build, verify or scout"))
 	}
 
 	scope := q.Scope
+	if q.Mode == "scout" {
+		// Scouting is a short read-only leaf by definition: it maps code for a later build.
+		if scope == "coordinator" {
+			return ToolError(fmt.Errorf("scout runs as scope=leaf only"))
+		}
+		scope = "leaf"
+	}
 	in := RunIn{
 		mode:         q.Mode,
 		Cwd:          cwd,
@@ -275,16 +282,18 @@ func (a *App) modeConfig(i *RunIn) (managedSpec, error) {
 	if a.route == "child" {
 		parent = &gpu.GrantContext{Cwd: a.owner.Cwd, IDs: a.gpu}
 	}
-	role := templateText("rules") + "本次任务 mode=" + i.mode + " scope=" + i.scope + "。禁止加载 Duet Skill。" + modeText(p) + "未完成首行 STATUS: PARTIAL 或 STATUS: FAILED。"
+	role := templateText("rules") + "本次任务 mode=" + i.mode + " scope=" + i.scope + "。禁止加载 Duet Skill。\n" + modeText(p)
 	if i.scope == "coordinator" {
-		role += templateText("coordinator") + templateText("tools/coord")
+		role += templateText("dispatch") + templateText("coordinator") + templateText("tools/coord")
 		if i.mode == "build" && i.Sandbox == "read-only" {
 			role += "本单只读授权，子任务禁止修改源码。"
 		}
 	} else {
 		role += templateText("leaf")
 	}
-	role += templateText("tools/evidence")
+	if i.mode != "scout" {
+		role += templateText("tools/evidence")
+	}
 	if i.Sandbox == "read-only" {
 		role += "本单项目只读。"
 	}

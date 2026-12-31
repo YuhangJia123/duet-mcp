@@ -102,9 +102,57 @@ func receipt(s jobs.Snapshot) string {
 }
 
 // receiptFlags inspects a terminal job's final report against hard workflow
-// gates: verify runs must close with VERDICT: PASS|FAIL|INCOMPLETE, and build
-// runs requesting unapproved defensive code surface approval=NEED_APPROVAL.
+// gates: verify runs must close with VERDICT: PASS|FAIL|INCOMPLETE, build runs
+// requesting unapproved defensive code surface approval=NEED_APPROVAL, finished
+// build and verify reports must carry one #1–#8 red-line line each, and scout
+// reports must carry a 现场地图. Read-only runs also surface the git
+// worktree check from readOnlyGuard (readonly=VIOLATED|UNCHECKED).
 func receiptFlags(s jobs.Snapshot) string {
+	flags := receiptStatus(s)
+	if s.Terminal() {
+		if b, err := os.ReadFile(filepath.Join(s.Paths.Dir, "readonly.txt")); err == nil {
+			if word, _, _ := strings.Cut(string(b), " "); word == "VIOLATED" || word == "UNCHECKED" {
+				flags += " readonly=" + word
+			}
+		}
+	}
+	if s.State != jobs.Succeeded {
+		return flags
+	}
+	b, _ := os.ReadFile(s.Paths.Final)
+	switch {
+	case s.Mode == "scout" && !strings.Contains(string(b), "【现场地图"):
+		flags += " map=MISSING"
+	case s.Mode == "verify" || s.Mode == "build" && !strings.Contains(flags, "status="):
+		flags += redlineGaps(string(b))
+	}
+	return flags
+}
+
+// redlineGaps names the red lines a report skipped. Each must open its own line
+// as "#n 涉及…" or "#n 不涉及…", so a skipped item is visible to the dispatcher.
+func redlineGaps(report string) string {
+	var miss []string
+	for n := 1; n <= 8; n++ {
+		found := false
+		for _, raw := range strings.Split(report, "\n") {
+			line := strings.Trim(strings.TrimSpace(raw), "*`-| ")
+			if strings.HasPrefix(line, fmt.Sprintf("#%d 涉及", n)) || strings.HasPrefix(line, fmt.Sprintf("#%d 不涉及", n)) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			miss = append(miss, fmt.Sprint(n))
+		}
+	}
+	if len(miss) == 0 {
+		return ""
+	}
+	return " redlines=MISSING#" + strings.Join(miss, ",")
+}
+
+func receiptStatus(s jobs.Snapshot) string {
 	if !s.Terminal() || s.Mode == "" {
 		return ""
 	}

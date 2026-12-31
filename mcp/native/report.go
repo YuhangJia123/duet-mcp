@@ -135,7 +135,7 @@ func (a *App) report(ctx context.Context, r *mcp.CallToolRequest, q Report) (*mc
 		if e != nil {
 			return ToolError(e)
 		}
-		tags := map[string]string{"changes": "【变更】【四反自省与防御净增】", "tests": "【验证】【证据】", "findings": "【核心与防线逐条核查】【本步回归】【验收缺口】【防御膨胀核验】【历史缺口】VERDICT:", "pending": "【未完成】【未测】【后续步骤】", "errors": "STATUS:"}
+		tags := map[string]string{"changes": "【变更】【现场地图】【防线自审】", "tests": "【验证】【证据】", "findings": "【红线核查】【发现】【验收缺口】【防御膨胀核验】VERDICT:", "pending": "【未完成】【未查清】【后续步骤】", "errors": "STATUS:"}
 		for _, v := range strings.Split(b, "\n") {
 			if tags[q.Section] == "" {
 				line += "\n" + v

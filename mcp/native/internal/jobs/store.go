@@ -67,7 +67,7 @@ func scanNext(dir string) (int, error) {
 
 func jobNumber(name string) (int, bool) {
 	prefix, num, ok := strings.Cut(name, "-")
-	if !ok || (prefix != "cx" && prefix != "build" && prefix != "verify") {
+	if !ok || (prefix != "cx" && prefix != "build" && prefix != "verify" && prefix != "scout") {
 		return 0, false
 	}
 	n, err := strconv.Atoi(num)

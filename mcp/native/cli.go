@@ -174,10 +174,10 @@ func runService(ctx context.Context, home, route string, dcfg DuetConfig, stdio 
 	a.backend = defaultBackend
 	a.channels = newChannelRouter(home)
 	unified := route == "antigravity" || route == "codex"
-	var runner worker.Runner = defaultBackend
+	var runner worker.Runner = readOnlyGuard{defaultBackend}
 	if unified {
 		a.hierarchy = &hierarchy{}
-		runner = &coordinator{base: defaultBackend, a: a}
+		runner = &coordinator{base: runner, a: a}
 	}
 	var ret *retainer
 	var hooks jobs.LifecycleHooks

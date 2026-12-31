@@ -24,7 +24,7 @@ var ErrSlotBusy = errors.New("slot busy")
 type Request struct {
 	AcquireSlot      func() (*os.File, error) // called when the job actually starts
 	Runner           worker.Runner            // optional per-job runner override
-	Mode             string                   // "build" | "verify"
+	Mode             string                   // "build" | "verify" | "scout"
 	Scope            string                   // "coordinator" | "leaf"
 	DependsOn        []string                 // upstream job IDs that must succeed before start
 	GPU              []int
@@ -163,10 +163,10 @@ func (m *Manager) Submit(req Request) (Snapshot, error) {
 	prefix := "cx"
 	if req.Mode != "" {
 		switch req.Mode {
-		case "build", "verify":
+		case "build", "verify", "scout":
 			prefix = req.Mode
 		default:
-			return Snapshot{}, fmt.Errorf("invalid mode %q (expected build or verify)", req.Mode)
+			return Snapshot{}, fmt.Errorf("invalid mode %q (expected build, verify or scout)", req.Mode)
 		}
 		if req.Scope != "" && req.Scope != "coordinator" && req.Scope != "leaf" {
 			return Snapshot{}, fmt.Errorf("invalid scope %q (expected coordinator or leaf)", req.Scope)
