@@ -78,21 +78,23 @@ func ToolError(err error) (*mcp.CallToolResult, any, error) {
 type RunIn struct {
 	mode         string
 	scope        string
-	Prompt       string   `json:"prompt" jsonschema:"task prompt (required)"`
-	Cwd          string   `json:"cwd,omitempty" jsonschema:"working directory (default: server cwd or root)"`
-	DependsOn    []string `json:"depends_on,omitempty" jsonschema:"upstream job IDs that must succeed before start"`
-	ThreadID     string   `json:"thread_id,omitempty" jsonschema:"resume this session thread id"`
-	Model        string   `json:"model,omitempty" jsonschema:"model override"`
-	Sandbox      string   `json:"sandbox,omitempty" jsonschema:"read-only, workspace-write (default) or danger-full-access (env-gated)"`
-	Profile      string   `json:"profile,omitempty" jsonschema:"backend config profile (new runs only)"`
-	Network      *bool    `json:"network,omitempty" jsonschema:"workspace network access (default true)"`
-	TimeoutSec   *int64   `json:"timeout_sec,omitempty" jsonschema:"omit for default 1800 seconds or explicitly use 0 for unlimited"`
-	GPUIds       []int    `json:"gpu_ids,omitempty"`
-	Effort       string   `json:"reasoning_effort,omitempty"`
-	Ephemeral    bool     `json:"ephemeral,omitempty" jsonschema:"do not persist the worker session"`
-	Images       []string `json:"images,omitempty" jsonschema:"image files to attach"`
-	AddDirs      []string `json:"add_dirs,omitempty" jsonschema:"extra writable directories"`
-	OutputSchema string   `json:"output_schema,omitempty" jsonschema:"JSON Schema for the final response"`
+	Prompt       string                 `json:"prompt" jsonschema:"task prompt (required)"`
+	Cwd          string                 `json:"cwd,omitempty" jsonschema:"working directory (default: server cwd or root)"`
+	DependsOn    []string               `json:"depends_on,omitempty" jsonschema:"upstream job IDs that must succeed before start"`
+	ThreadID     string                 `json:"thread_id,omitempty" jsonschema:"resume this session thread id"`
+	Model        string                 `json:"model,omitempty" jsonschema:"model override"`
+	Sandbox      string                 `json:"sandbox,omitempty" jsonschema:"read-only, workspace-write (default) or danger-full-access (env-gated)"`
+	Profile      string                 `json:"profile,omitempty" jsonschema:"backend config profile (new runs only)"`
+	Network      *bool                  `json:"network,omitempty" jsonschema:"workspace network access (default true)"`
+	TimeoutSec   *int64                 `json:"timeout_sec,omitempty" jsonschema:"omit for default 1800 seconds or explicitly use 0 for unlimited"`
+	GPUIds       []int                  `json:"gpu_ids,omitempty"`
+	Effort       string                 `json:"reasoning_effort,omitempty"`
+	Ephemeral    bool                   `json:"ephemeral,omitempty" jsonschema:"do not persist the worker session"`
+	Images       []string               `json:"images,omitempty" jsonschema:"image files to attach"`
+	AddDirs      []string               `json:"add_dirs,omitempty" jsonschema:"extra writable directories"`
+	OutputSchema string                 `json:"output_schema,omitempty" jsonschema:"JSON Schema for the final response"`
+	Prior        []worker.PriorDelivery `json:"-"`
+	Writes       []string               `json:"-"`
 }
 
 // Run creates a job and returns immediately.
@@ -181,15 +183,11 @@ func (a *App) Run(ctx context.Context, req *mcp.CallToolRequest, in RunIn) (*mcp
 	if in.Model == "" && provCfg.Model != "" {
 		in.Model = provCfg.Model
 	}
+	if in.Effort == "" && in.mode != "" {
+		in.Effort = a.duetCfg.effortFor(in.scope, in.mode)
+	}
 	if in.Effort == "" && provCfg.Effort != "" {
 		in.Effort = provCfg.Effort
-	}
-	if in.Effort == "" && (a.unified() || a.route == "child") {
-		if in.scope == "coordinator" && !(in.mode == "build" && sandbox == policy.SandboxReadOnly) {
-			in.Effort = "high"
-		} else {
-			in.Effort = "medium"
-		}
 	}
 	managed, err := a.workerConfig(&in)
 	if err != nil {
@@ -214,7 +212,7 @@ func (a *App) Run(ctx context.Context, req *mcp.CallToolRequest, in RunIn) (*mcp
 	var acquireSlot func() (*os.File, error)
 	var jobRunner worker.Runner
 	if provBackend != nil && len(a.backends) > 0 {
-		guarded := readOnlyGuard{provBackend}
+		guarded := readOnlyGuard{priorInjector{provBackend}}
 		if a.unified() && in.scope == "coordinator" {
 			jobRunner = &coordinator{base: guarded, a: a}
 		} else {
@@ -282,6 +280,9 @@ func (a *App) Run(ctx context.Context, req *mcp.CallToolRequest, in RunIn) (*mcp
 		Cwd:              cwd,
 		Sandbox:          sandbox,
 		NoOSSandbox:      provCfg.Sandbox == "off",
+		Prior:            in.Prior,
+		MaxTurns:         a.maxTurns(in.scope),
+		Writes:           in.Writes,
 		Network:          network,
 		Model:            in.Model,
 		Profile:          in.Profile,
@@ -791,4 +792,13 @@ func clamp(v, lo, hi int) int {
 		return hi
 	}
 	return v
+}
+
+// maxTurns caps leaf runs so one work order cannot roll its context into a
+// snowball; backends without such a flag ignore it.
+func (a *App) maxTurns(scope string) int {
+	if scope != "leaf" {
+		return 0
+	}
+	return a.duetCfg.leafMaxTurns()
 }

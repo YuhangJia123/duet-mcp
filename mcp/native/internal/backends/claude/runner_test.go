@@ -145,3 +145,23 @@ func TestReclaimIsolatedProjectsDir(t *testing.T) {
 		t.Fatalf("apply did not delete file: %v", err)
 	}
 }
+
+func TestParseStreamTruncatedTurn(t *testing.T) {
+	raw := `{"type":"assistant","message":{"stop_reason":"max_tokens","content":[{"type":"text","text":"half"}]}}` + "\n" +
+		`{"type":"result","subtype":"success","is_error":false,"result":"half"}`
+	ps := parseStream(strings.NewReader(raw), &bytes.Buffer{}, nil)
+	if !ps.isError || !strings.Contains(ps.failure, "max_tokens") {
+		t.Fatalf("truncated turn not reported: %+v", ps)
+	}
+}
+
+func TestBuildArgsMaxTurns(t *testing.T) {
+	args, err := BuildArgs(worker.RunSpec{Sandbox: "read-only", MaxTurns: 40}, "")
+	if err != nil || !strings.Contains(strings.Join(args, " "), "--max-turns 40") {
+		t.Fatalf("args=%v err=%v", args, err)
+	}
+	args, _ = BuildArgs(worker.RunSpec{Sandbox: "read-only"}, "")
+	if strings.Contains(strings.Join(args, " "), "--max-turns") {
+		t.Fatalf("uncapped run got --max-turns: %v", args)
+	}
+}

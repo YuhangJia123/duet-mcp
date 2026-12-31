@@ -63,6 +63,80 @@
 5. **`focus` 坐标校验字段（可选）**：派单时校验施工单里的路径和符号是否存在，写错当场报错。先观察施工单写错坐标的频率再决定。
 6. **旧版 Python 那套**（`mcp/runtime`、`skill/adapters`、`build.py`）是否删除，待定。
 
-## 五、待你确认
+## 五、第二轮整体计划：切分、并行、防长思考
+
+**目标**：尽可能并行加速；worker 不陷入长思考；leaf 不偷懒、不加防御代码。
+**来由**：UCAS8 上 build-71 思考写满 10 万 token、未改一行就退出；build-72 跑了 94 轮、会话滚到 2.8MB；对照组 scout-70 目标单一，不到 2 分钟交卷。根因是单子太大、方案未定、推理强度没有上限，提示词也在催它「先想清楚」。
+
+### 5.1 切分：两层派单逻辑相同，只有粒度不同
+
+| 层 | 按什么切 | 定什么方案 | 节点 | 验收单位 |
+| :--- | :--- | :--- | :--- | :--- |
+| 主聊天 | 逻辑域与接口边界 | 域与域之间的接口契约 | scout、总包、直派 leaf、verify | 集成测试与跨域不变量 |
+| 总包 | 文件、函数与工序 | 本域实现方案 | scout、leaf | 本域测试 |
+
+- **主聊天三问**：①坐标已知、只碰 1～2 个源码文件、一条命令能验收 → 直派 leaf；②一个域、需要设计和多张 leaf → 一个总包；③跨多个域或接口未定 → 先锁接口，再每个域一个总包。
+- **总包上限**：约 3～5 波、≤8 张 leaf、≤30 分钟；超出拆成前后几段总包，用 `context_from` 接力，每段上下文从零开始。
+- **leaf 尺度**：1 件事、1～2 个源码文件（测试另算）、1 条验收命令；方案必须已定。
+- **交接单**（主聊天 → 总包）：范围、冻结的共享接口、不准碰、验收命令与不变量、预算。总包交回完成项、接口是否未变、现场地图、测试证据、剩余项。必须改共享接口时以 `STATUS: NEED_APPROVAL` 交回，不自己改。
+- **施工单**（→ build leaf）：文件路径 + 符号名（行号仅辅助）、必保接口与不改范围、已定方案、验收命令、写集 `writes`；只写坐标不贴代码。
+
+### 5.2 DAG：一次派完，引擎自动最大并行
+
+1. **一次派出整张 DAG**（两层相同）：每张单子用 `depends_on` 标明真依赖；前置成功即自动启动下游，等待不占 API 槽，上游失败级联取消。
+2. **串行只留给真依赖**：锁接口的串行头尽量短；没有依赖的单子不连，同时跑。总耗时取决于最长串行链。
+3. **能预见的依赖先切开**（档 1）：下游只依赖上游的一小部分时，把上游拆成「被依赖部分」和「其余部分」两张单，下游只依赖前者。
+4. **交付接力**：`context_from=[{job,uid}]`；被引用的单子未结束时必须同时在 `depends_on` 里，引擎在下游启动时注入其交付原文。verify 不接收前序交付。
+5. **决策点切开**：需要派单方当场拍板的节点（看了 scout 才能定接口、要用户审批）无法事先派，DAG 切成前后两段，各自一次派完。
+6. **写锁按路径**（档 2）：build 声明 `writes`，写集不重叠的 build 在同一工作区并行，重叠的排队；不填 `writes` 时按整个 cwd 加锁（现状）。git 校验检查 build 是否写出 `writes`，越界标 `writes=VIOLATED`。
+7. **测试隔离**：同一工作区并行的 build 只跑自己范围内的测试；集成测试只在合流节点跑；测试必须完全隔离的改用独立 worktree。
+8. **只读随时并行**：scout、verify 不占写锁；git 前后快照校验只读，不依赖沙箱。
+9. **里程碑式动态依赖**（档 3）：上游中途宣布某路径完成即释放给下游。暂不做，档 1、档 2 不够用时再评估。
+
+### 5.3 提示词注入
+
+| 角色 | 注入 |
+| :--- | :--- |
+| build leaf | 短工单说明：小步落笔 + 防偷懒 + 防防御；不注入宪法 |
+| scout | 侦察要求；不注入宪法 |
+| verify | 完整宪法 + 红线逐条核查 |
+| 总包 | 完整宪法 + 调度规则 + 职责：只调度不施工、先派 scout 拿事实再定方案、只定到下一个决策点、少装上下文、三步走写短表、超限交回接力 |
+
+### 5.4 effort 与 worker 分离
+
+- `providers` 只管用哪个 worker；`effort` 表按角色配置，键为 `scope:mode` / `scope` / `mode`，越具体越优先。
+- 生效顺序：派单 `effort` → `effort` 表 → provider 自带 → CLI 默认。duet.json 不写 `effort` 时用内置默认表；写 `{}` 表示不按角色配。
+- **默认表**：scout `medium`、leaf build `low`、总包 build `medium`、verify `high`。
+- 删除引擎里写死的「总包 high、其余 medium」兜底，由默认表取代。
+
+### 5.5 引擎与门禁
+
+- Claude leaf 加轮数上限 `--max-turns`，默认 40（duet.json `leaf_max_turns`，0 表示不限）；Codex 无对应参数，不受影响。
+- Claude 输出到上限被截断（`stop_reason=max_tokens`）判为失败并写明原因，不再显示成功。
+- 门禁：verify 与总包查 `redlines=`；build leaf 查【验证】【防御净增】（`proof=MISSING`）；scout 查【现场地图】；只读任务 `readonly=`；新增 build `writes=`。
+- 已上线：3 分钟早检（首次 `duet listen` 满 3 分钟提前返回一次 `EARLY_CHECK`）。
+
+### 5.6 进度
+
+全部落地（见对应提交），全量 `go test` 通过。注入长度：build leaf 2609→941、scout 2119→444、verify 2558→2549、总包 4856→6269（多出的是切分表、DAG 派单逻辑与交接单）。
+
+| 项 | 位置 |
+| :--- | :--- |
+| 截断识别（`stop_reason=max_tokens` 判失败） | `internal/backends/claude/runner.go` |
+| 派单 `effort`、`effort` 表与默认值、删除写死兜底 | `gateway.go`、`settings.go`、`server.go` |
+| Claude leaf 轮数上限 `leaf_max_turns`（默认 40） | `settings.go`、`internal/backends/claude/runner.go` |
+| leaf 精简注入（`base.txt`、`leaf-build.txt`）、门禁按角色拆分（`proof=`） | `gateway.go`、`control.go`、`prompts/` |
+| `context_from` 启动时注入（`priorInjector`） | `prior.go`、`gateway.go` |
+| 写锁按路径 `writes`、越界校验（`writes=`，同期写任务范围内的改动不算越界） | `internal/jobs/manager.go`、`guard.go`、`gateway.go` |
+| 调度规则（切分表、三问、DAG 派单逻辑、施工单、交接单）、总包职责 | `prompts/dispatch.txt`、`prompts/coordinator.txt` |
+| 主聊天与总包工具说明、Skill 增加 leaf 工单段落 | `prompts/tools/managed.txt`、`prompts/tools/coord.txt`、`skill.go` |
+
+### 5.7 部署（推送后）
+
+- **Mac**：重新编译 `duet`、`duet skill` 重新生成 Skill，重启常驻服务，开新 Antigravity 对话。
+- **UCAS8**：同上；`claudeworker` 若需单独强度可写进 `effort` 表；起不了沙箱时 provider 加 `"sandbox": "off"` 并删掉 `codex-no-bwrap`。
+- 第一批实测：一张「scout → build」接力 DAG 一次派出，看早检、`context_from` 注入、`proof=`、`writes=` 标牌是否正常。
+
+## 六、待你确认
 
 - 你说的「9 核心」：现在的红线是 **#1–#8 共八项**。如果你想加第 9 条（比如把「施工单 / 不白读」升为红线），告诉我内容，门禁会同步改成检查 #1–#9。

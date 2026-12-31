@@ -104,15 +104,17 @@ func receipt(s jobs.Snapshot) string {
 // receiptFlags inspects a terminal job's final report against hard workflow
 // gates: verify runs must close with VERDICT: PASS|FAIL|INCOMPLETE, build runs
 // requesting unapproved defensive code surface approval=NEED_APPROVAL, finished
-// build and verify reports must carry one #1–#8 red-line line each, and scout
-// reports must carry a 现场地图. Read-only runs also surface the git
+// verify and coordinator build reports must carry one #1–#8 red-line line each,
+// build leaves must show 【验证】 and 【防御净增】, and scout reports a 现场地图. Read-only runs also surface the git
 // worktree check from readOnlyGuard (readonly=VIOLATED|UNCHECKED).
 func receiptFlags(s jobs.Snapshot) string {
 	flags := receiptStatus(s)
 	if s.Terminal() {
-		if b, err := os.ReadFile(filepath.Join(s.Paths.Dir, "readonly.txt")); err == nil {
-			if word, _, _ := strings.Cut(string(b), " "); word == "VIOLATED" || word == "UNCHECKED" {
-				flags += " readonly=" + word
+		for _, check := range []string{"readonly", "writes"} {
+			if b, err := os.ReadFile(filepath.Join(s.Paths.Dir, check+".txt")); err == nil {
+				if word, _, _ := strings.Cut(string(b), " "); word == "VIOLATED" || word == "UNCHECKED" {
+					flags += " " + check + "=" + word
+				}
 			}
 		}
 	}
@@ -120,11 +122,24 @@ func receiptFlags(s jobs.Snapshot) string {
 		return flags
 	}
 	b, _ := os.ReadFile(s.Paths.Final)
+	report := string(b)
 	switch {
-	case s.Mode == "scout" && !strings.Contains(string(b), "【现场地图"):
+	case s.Mode == "scout" && !strings.Contains(report, "【现场地图"):
 		flags += " map=MISSING"
+	case s.Mode == "build" && s.Scope == "leaf" && !strings.Contains(flags, "status="):
+		// Leaves carry no constitution: check the two proofs against laziness and
+		// defensive code instead of the red-line list.
+		var miss []string
+		for _, f := range []string{"【验证】", "【防御净增】"} {
+			if !strings.Contains(report, f) {
+				miss = append(miss, strings.Trim(f, "【】"))
+			}
+		}
+		if len(miss) > 0 {
+			flags += " proof=MISSING:" + strings.Join(miss, ",")
+		}
 	case s.Mode == "verify" || s.Mode == "build" && !strings.Contains(flags, "status="):
-		flags += redlineGaps(string(b))
+		flags += redlineGaps(report)
 	}
 	return flags
 }

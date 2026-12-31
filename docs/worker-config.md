@@ -107,6 +107,23 @@ Duet 废除了旧版分散的 `host.json`、`policies.json`、`modules.json`，�
 - **跨池零阻塞**：A 渠道满额不会阻塞路由到 B 渠道的任务；
 - **无人为硬上限**：彻底移除旧版写死的每单 `3` 并发与全局 `16` 上限，完全由 `max_concurrency`、同目录可写互斥与 `depends_on` 共同调度。
 
+### 按角色配推理强度（`effort`）与 leaf 轮数上限
+
+`providers` 只决定用哪个 worker；推理强度按角色单独配，键为 `scope:mode`、`scope` 或 `mode`，越具体越优先：
+
+```json
+"effort": { "scout": "medium", "leaf:build": "low", "coordinator:build": "medium", "verify": "high" },
+"leaf_max_turns": 40
+```
+
+- 不写 `effort` 时就用上面这张默认表；写 `{}` 表示不按角色配，交给 provider 的 `effort` 或 CLI 默认。
+- 生效顺序：派单 `effort` → `effort` 表 → provider `effort` → CLI 默认。
+- `leaf_max_turns` 限制 Claude 后端 leaf 的工具轮数（默认 40，`0` 为不限），防止单张工单把上下文滚成雪球；Codex 无对应参数，不受影响。
+
+### 同目录并行写（`writes`）
+
+build 派单可声明 `writes`（相对 cwd 的文件或目录）。写集不重叠的 build 可在同一工作区同时跑，重叠的排队；不填则独占整个 cwd。总包派出的 leaf 必须写在总包自己的 `writes` 范围内，不填则继承。结束时引擎用 git 前后快照核对改动是否超出 `writes`，越界标 `writes=VIOLATED`；同期其他写任务范围内的改动不算越界。同一工作区并行的 build 只跑自己范围内的测试，集成测试放到合流节点。
+
 ### 没有沙箱的机器（`"sandbox": "off"`）
 
 有的机器起不了 CLI 自带的操作系统沙箱（例如 Linux 禁用了 user namespace，Codex 报 `bwrap: Creating new namespace failed`）。在对应 provider 里加 `"sandbox": "off"`，Duet 会直接以无沙箱参数启动该 CLI，不需要任何外部包装脚本：

@@ -19,6 +19,11 @@ type Usage struct {
 	ReasoningOutputTokens int64 `json:"reasoning_output_tokens"`
 }
 
+// PriorDelivery names an upstream job whose final report is handed to a run.
+type PriorDelivery struct {
+	Job, Mode, Path string
+}
+
 // MCPServer describes one MCP tool server mounted into a managed worker session.
 type MCPServer struct {
 	Name           string
@@ -42,8 +47,11 @@ type RunSpec struct {
 	EnableHooks      bool
 	Cwd              string
 	Sandbox          string
-	NoOSSandbox      bool // backend must not start its OS sandbox; permissions still apply
-	SharedCwd        bool // a writable job was running in Cwd when this read-only run started
+	NoOSSandbox      bool            // backend must not start its OS sandbox; permissions still apply
+	SharedCwd        bool            // a writable job was running in Cwd when this read-only run started
+	Prior            []PriorDelivery // upstream deliveries appended to Prompt when the run starts
+	MaxTurns         int             // tool-turn cap for backends that support one; 0 means none
+	Writes           []string        // cwd-relative paths a writable run may change; empty means all
 	Network          bool
 	Model            string
 	Profile          string

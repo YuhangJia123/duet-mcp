@@ -57,9 +57,48 @@ type DuetConfig struct {
 	DefaultProvider string                    `json:"default_provider"`
 	Overrides       map[string]string         `json:"overrides,omitempty"`
 	CoordinatorKeep int                       `json:"coordinator_keep,omitempty"`
-	Modules         []string                  `json:"modules,omitempty"`
-	Conda           string                    `json:"conda,omitempty"`
-	GPU             gpu.Config                `json:"gpu,omitempty"`
+	// Effort sets reasoning effort by role, apart from which worker runs it.
+	// Keys: "scope:mode", "scope" or "mode"; the most specific match wins.
+	// Absent means defaultEffort; {} leaves effort to providers and CLIs.
+	Effort map[string]string `json:"effort,omitempty"`
+	// LeafMaxTurns caps tool turns of Claude leaf runs. Absent means 40; 0 means no cap.
+	LeafMaxTurns *int       `json:"leaf_max_turns,omitempty"`
+	Modules      []string   `json:"modules,omitempty"`
+	Conda        string     `json:"conda,omitempty"`
+	GPU          gpu.Config `json:"gpu,omitempty"`
+}
+
+var defaultEffort = map[string]string{"scout": "medium", "leaf:build": "low", "coordinator:build": "medium", "verify": "high"}
+
+const defaultLeafMaxTurns = 40
+
+func validEffort(v string) bool {
+	switch v {
+	case "low", "medium", "high", "xhigh", "max":
+		return true
+	}
+	return false
+}
+
+// effortFor returns the role effort for scope and mode, or "" when unset.
+func (c DuetConfig) effortFor(scope, mode string) string {
+	table := c.Effort
+	if table == nil {
+		table = defaultEffort
+	}
+	for _, k := range []string{scope + ":" + mode, scope, mode} {
+		if v, ok := table[k]; ok {
+			return v
+		}
+	}
+	return ""
+}
+
+func (c DuetConfig) leafMaxTurns() int {
+	if c.LeafMaxTurns == nil {
+		return defaultLeafMaxTurns
+	}
+	return *c.LeafMaxTurns
 }
 
 func defaultDuetConfig() DuetConfig {
@@ -220,6 +259,21 @@ func (c *DuetConfig) normalizeAndValidate() error {
 		if _, ok := c.Providers[target]; !ok {
 			return fmt.Errorf("duet.json: override %q targets unknown provider %q", key, target)
 		}
+	}
+	for key, v := range c.Effort {
+		scope, mode, pair := strings.Cut(key, ":")
+		if !pair {
+			scope, mode = "", key
+			if key == "coordinator" || key == "leaf" {
+				scope, mode = key, ""
+			}
+		}
+		if scope != "" && scope != "coordinator" && scope != "leaf" || mode != "" && mode != "build" && mode != "verify" && mode != "scout" || !validEffort(v) {
+			return fmt.Errorf("duet.json: effort %q=%q: key is mode, scope or scope:mode; value low|medium|high|xhigh|max", key, v)
+		}
+	}
+	if c.LeafMaxTurns != nil && *c.LeafMaxTurns < 0 {
+		return fmt.Errorf("duet.json: leaf_max_turns must be >= 0")
 	}
 	if c.CoordinatorKeep == 0 {
 		c.CoordinatorKeep = 200

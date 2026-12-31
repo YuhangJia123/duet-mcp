@@ -32,6 +32,9 @@ type Request struct {
 	Cwd              string
 	Sandbox          string
 	NoOSSandbox      bool // provider runs without its OS sandbox
+	Prior            []worker.PriorDelivery
+	MaxTurns         int
+	Writes           []string // paths under Cwd a writable job may change; empty means all of Cwd
 	Network          bool
 	Model            string
 	Profile          string
@@ -217,6 +220,9 @@ func (m *Manager) Submit(req Request) (Snapshot, error) {
 		Cwd:              req.Cwd,
 		Sandbox:          req.Sandbox,
 		NoOSSandbox:      req.NoOSSandbox,
+		Prior:            req.Prior,
+		MaxTurns:         req.MaxTurns,
+		Writes:           req.Writes,
 		Network:          req.Network,
 		Model:            req.Model,
 		Profile:          req.Profile,
@@ -459,7 +465,7 @@ func (m *Manager) tryStartLocked() (*job, *os.File, bool) {
 			i++
 			continue
 		}
-		if m.cwdActive[j.spec.Cwd] != 0 && !(j.spec.Mode != "" && j.spec.Sandbox == "read-only") {
+		if m.cwdActive[j.spec.Cwd] != 0 && !(j.spec.Mode != "" && j.spec.Sandbox == "read-only") && m.writeBlockedLocked(j) {
 			i++
 			continue
 		}
@@ -743,6 +749,7 @@ func (m *Manager) snapshotLocked(j *job) Snapshot {
 		State:           j.state,
 		Cwd:             j.spec.Cwd,
 		Sandbox:         j.spec.Sandbox,
+		Writes:          j.spec.Writes,
 		Model:           j.spec.Model,
 		ThreadID:        j.threadID,
 		ExitCode:        j.exitCode,
@@ -918,6 +925,37 @@ func (m *Manager) writerActiveLocked(cwd string) bool {
 	for _, o := range m.jobs {
 		if o.spec.Cwd == cwd && o.spec.Sandbox != "read-only" && (o.state == Starting || o.state == Running) {
 			return true
+		}
+	}
+	return false
+}
+
+// writeBlockedLocked reports whether writable job j must wait: an active
+// read-only job shares its cwd (so that job's git check stays exact), or an
+// active writer's paths overlap j's. A writer without Writes claims all of Cwd.
+func (m *Manager) writeBlockedLocked(j *job) bool {
+	for _, o := range m.jobs {
+		if o == j || o.spec.Cwd != j.spec.Cwd || o.state != Starting && o.state != Running {
+			continue
+		}
+		if o.spec.Mode != "" && o.spec.Sandbox == "read-only" || PathsOverlap(o.spec.Writes, j.spec.Writes) {
+			return true
+		}
+	}
+	return false
+}
+
+// PathsOverlap reports whether two write sets (cwd-relative, cleaned) share a
+// path; an empty set stands for the whole cwd.
+func PathsOverlap(a, b []string) bool {
+	if len(a) == 0 || len(b) == 0 {
+		return true
+	}
+	for _, x := range a {
+		for _, y := range b {
+			if x == y || x == "." || y == "." || strings.HasPrefix(y, x+"/") || strings.HasPrefix(x, y+"/") {
+				return true
+			}
 		}
 	}
 	return false

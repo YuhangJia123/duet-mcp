@@ -72,6 +72,7 @@ type Snapshot struct {
 	State           State
 	Cwd             string
 	Sandbox         string
+	Writes          []string
 	Model           string
 	ThreadID        string
 	ExitCode        int

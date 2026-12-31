@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/buerka/codex-mcp/internal/worker"
@@ -20,6 +21,9 @@ import (
 type readOnlyGuard struct{ base worker.Runner }
 
 func (g readOnlyGuard) Run(ctx context.Context, s worker.RunSpec, h worker.Hooks) (worker.RunResult, error) {
+	if s.Mode != "" && s.FinalPath != "" && s.Sandbox != "read-only" && len(s.Writes) > 0 {
+		return g.runWriter(ctx, s, h)
+	}
 	if s.Sandbox != "read-only" || s.Mode == "" || s.FinalPath == "" {
 		return g.base.Run(ctx, s, h)
 	}
@@ -84,4 +88,77 @@ func gitOut(cwd string, env []string, args ...string) (string, error) {
 		return "", fmt.Errorf("git %s: %v %s", args[0], err, strings.TrimSpace(stderr.String()))
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+// writeSpan records which paths a writable run held and when. Parallel writers
+// share one worktree, so a writer's before/after diff also shows their edits.
+type writeSpan struct {
+	cwd        string
+	writes     []string
+	start, end time.Time // end is zero while running
+}
+
+var writeLedger struct {
+	mu    sync.Mutex
+	spans []*writeSpan
+}
+
+// runWriter checks with git that a writable run changed only its declared
+// paths; edits inside paths that an overlapping writer held are not counted.
+func (g readOnlyGuard) runWriter(ctx context.Context, s worker.RunSpec, h worker.Hooks) (worker.RunResult, error) {
+	dir := filepath.Dir(s.FinalPath)
+	span := &writeSpan{cwd: s.Cwd, writes: s.Writes, start: time.Now()}
+	writeLedger.mu.Lock()
+	writeLedger.spans = append(writeLedger.spans, span)
+	writeLedger.mu.Unlock()
+	before, err := worktreeTree(s.Cwd, dir)
+	res, runErr := g.base.Run(ctx, s, h)
+	note := "CLEAN"
+	var changed string
+	if err == nil {
+		var after string
+		if after, err = worktreeTree(s.Cwd, dir); err == nil && after != before {
+			changed, err = gitOut(s.Cwd, nil, "diff-tree", "-r", "--name-only", "--relative", before, after)
+		}
+	}
+	writeLedger.mu.Lock()
+	span.end = time.Now()
+	var outside []string
+	for _, p := range strings.Split(changed, "\n") {
+		if p != "" && !within([]string{p}, s.Writes) && !heldByOther(span, p) {
+			outside = append(outside, p)
+		}
+	}
+	kept := writeLedger.spans[:0]
+	for _, o := range writeLedger.spans {
+		if o.end.IsZero() || time.Since(o.end) < 6*time.Hour {
+			kept = append(kept, o)
+		}
+	}
+	writeLedger.spans = kept
+	writeLedger.mu.Unlock()
+	switch {
+	case err != nil:
+		note = "UNCHECKED " + err.Error()
+	case len(outside) > 0:
+		note = "VIOLATED 改动超出本单 writes 范围\n" + strings.Join(outside, "\n")
+	}
+	if e := os.WriteFile(filepath.Join(dir, "writes.txt"), []byte(note+"\n"), 0600); e != nil && runErr == nil {
+		runErr = e
+	}
+	return res, runErr
+}
+
+// heldByOther reports whether path p was held by another writer in the same cwd
+// during span's run. Caller holds writeLedger.mu.
+func heldByOther(span *writeSpan, p string) bool {
+	for _, o := range writeLedger.spans {
+		if o == span || o.cwd != span.cwd || !o.start.Before(span.end) || !o.end.IsZero() && o.end.Before(span.start) {
+			continue
+		}
+		if len(o.writes) == 0 || within([]string{p}, o.writes) {
+			return true
+		}
+	}
+	return false
 }

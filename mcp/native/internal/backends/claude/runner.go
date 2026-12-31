@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -63,6 +64,9 @@ func BuildArgs(spec worker.RunSpec, hookBin string) ([]string, error) {
 	}
 	if spec.Model != "" {
 		args = append(args, "--model", spec.Model)
+	}
+	if spec.MaxTurns > 0 {
+		args = append(args, "--max-turns", strconv.Itoa(spec.MaxTurns))
 	}
 	if spec.Effort != "" {
 		args = append(args, "--effort", spec.Effort)
@@ -291,6 +295,7 @@ type parsedStream struct {
 	usage     *worker.Usage
 	failure   string
 	isError   bool
+	lastStop  string // stop_reason of the last assistant message
 	events    int
 	badLines  int
 	finalText string
@@ -322,7 +327,8 @@ func parseStream(r io.Reader, log io.Writer, onEvent func(kind, thread string)) 
 				OutputTokens         int64 `json:"output_tokens"`
 			} `json:"usage"`
 			Message *struct {
-				Content []struct {
+				StopReason string `json:"stop_reason"`
+				Content    []struct {
 					Type string `json:"type"`
 					Text string `json:"text"`
 				} `json:"content"`
@@ -345,6 +351,9 @@ func parseStream(r io.Reader, log io.Writer, onEvent func(kind, thread string)) 
 				onEvent("context_compacted", out.threadID)
 			}
 		case "assistant":
+			if ev.Message != nil && ev.Message.StopReason != "" {
+				out.lastStop = ev.Message.StopReason
+			}
 			if ev.Message != nil {
 				var parts []string
 				for _, c := range ev.Message.Content {
@@ -374,6 +383,12 @@ func parseStream(r io.Reader, log io.Writer, onEvent func(kind, thread string)) 
 				}
 			}
 		}
+	}
+	if out.lastStop == "max_tokens" && !out.isError {
+		// Claude exits 0 when a turn is cut at the output limit, often mid-thinking
+		// before any edit: report it as unfinished instead of a success.
+		out.isError = true
+		out.failure = "output limit reached (stop_reason=max_tokens) before finishing"
 	}
 	return out
 }

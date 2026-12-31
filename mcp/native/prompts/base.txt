@@ -1,0 +1,1 @@
+遵守用户授权、项目规则与沙箱，保留同伴改动，原始数据只读，严禁泄露账号密钥。未完成时首行写 STATUS: PARTIAL 或 STATUS: FAILED；需要计划外防御代码时首行写 STATUS: NEED_APPROVAL 并停手等批准。

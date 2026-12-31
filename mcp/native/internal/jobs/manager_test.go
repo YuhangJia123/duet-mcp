@@ -660,3 +660,54 @@ func TestReadOnlyRunKnowsSharedCwd(t *testing.T) {
 		t.Fatalf("shared=%v alone=%v", shared.specs[0].SharedCwd, alone.specs[0].SharedCwd)
 	}
 }
+
+func TestPathsOverlap(t *testing.T) {
+	for _, tc := range []struct {
+		a, b []string
+		want bool
+	}{
+		{nil, []string{"a"}, true},
+		{[]string{"src/a"}, []string{"src/b"}, false},
+		{[]string{"src"}, []string{"src/b/c.go"}, true},
+		{[]string{"src/ab"}, []string{"src/a"}, false},
+		{[]string{"."}, []string{"x"}, true},
+	} {
+		if got := PathsOverlap(tc.a, tc.b); got != tc.want {
+			t.Fatalf("PathsOverlap(%v,%v)=%v", tc.a, tc.b, got)
+		}
+	}
+}
+
+func TestDisjointWritersShareCwd(t *testing.T) {
+	cwd := t.TempDir()
+	m := testManager(t, &fakeRunner{}, func(c *config.Config) { c.MaxConcurrency = 4 })
+	submit := func(writes ...string) *fakeRunner {
+		r := &fakeRunner{gate: make(chan struct{}), started: make(chan struct{}, 1)}
+		if _, err := m.Submit(Request{Runner: r, Mode: "build", Prompt: "w", Cwd: cwd, Sandbox: "workspace-write", Writes: writes}); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	started := func(r *fakeRunner) bool {
+		select {
+		case <-r.started:
+			return true
+		case <-time.After(500 * time.Millisecond):
+			return false
+		}
+	}
+	a, b := submit("pkg/a"), submit("pkg/b")
+	if !started(a) || !started(b) {
+		t.Fatal("disjoint writers did not run together")
+	}
+	c := submit("pkg/a/sub")
+	if started(c) {
+		t.Fatal("overlapping writer started while pkg/a was held")
+	}
+	close(a.gate)
+	if !started(c) {
+		t.Fatal("overlapping writer did not start after pkg/a was released")
+	}
+	close(b.gate)
+	close(c.gate)
+}

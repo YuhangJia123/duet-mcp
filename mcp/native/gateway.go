@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -51,7 +52,9 @@ type Assignment struct {
 	Ephemeral bool     `json:"ephemeral,omitempty"`
 	// ContextFrom names finished jobs whose deliveries the gateway injects server-side,
 	// so the dispatcher passes IDs instead of retyping their findings.
-	ContextFrom []Key `json:"context_from,omitempty" jsonschema:"仅 mode=build：同一 cwd 下已结束任务的 job+uid（如侦察 leaf）；服务端把其交付原文注入本单，派单方无需转述。verify 禁用"`
+	Writes      []string `json:"writes,omitempty" jsonschema:"仅 build：本单会改的文件或目录（相对 cwd）；写集不重叠的 build 可在同一目录并行，越界会被 git 校验标出。不填则独占整个 cwd"`
+	Effort      string   `json:"effort,omitempty" jsonschema:"推理强度 low|medium|high|xhigh|max；不填用 provider 配置"`
+	ContextFrom []Key    `json:"context_from,omitempty" jsonschema:"仅 mode=build：同一 cwd 下已结束任务的 job+uid（如侦察 leaf）；服务端把其交付原文注入本单，派单方无需转述。verify 禁用"`
 }
 
 func gateway(a *App) *mcp.Server {
@@ -129,7 +132,13 @@ func (a *App) assign(ctx context.Context, r *mcp.CallToolRequest, q Assignment) 
 		Images:       q.Images,
 		OutputSchema: q.Schema,
 		Ephemeral:    q.Ephemeral,
+		Effort:       q.Effort,
 		Sandbox:      "read-only",
+	}
+	switch q.Effort {
+	case "", "low", "medium", "high", "xhigh", "max":
+	default:
+		return ToolError(fmt.Errorf("effort must be low, medium, high, xhigh or max"))
 	}
 
 	if a.unified() {
@@ -226,15 +235,36 @@ func (a *App) assign(ctx context.Context, r *mcp.CallToolRequest, q Assignment) 
 			return ToolError(fmt.Errorf("unknown original task"))
 		}
 	}
+	if len(q.Writes) > 0 && q.Mode != "build" {
+		return ToolError(fmt.Errorf("writes is build-only"))
+	}
+	writes, err := cleanWrites(cwd, q.Writes)
+	if err != nil {
+		return ToolError(err)
+	}
+	if a.route == "child" && in.Sandbox != "read-only" {
+		// A leaf writes inside its coordinator's claim; without its own list it inherits it.
+		parent, _ := a.parent.mgr.Snapshot(a.owner.ID)
+		if len(writes) == 0 {
+			writes = parent.Writes
+		}
+		if len(parent.Writes) > 0 && !within(writes, parent.Writes) {
+			return ToolError(fmt.Errorf("writes must stay inside the coordinator's writes %v", parent.Writes))
+		}
+	}
+	if in.Cwd != cwd {
+		writes = nil // test-only leaves run in a private directory, not the project
+	}
+	in.Writes = writes
 	if len(q.ContextFrom) > 0 {
 		if q.Mode != "build" {
 			return ToolError(fmt.Errorf("context_from is build-only; verify must cold start"))
 		}
-		prior, err := a.priorDeliveries(cwd, q.ContextFrom)
+		prior, err := a.priorDeliveries(cwd, q.ContextFrom, q.DependsOn)
 		if err != nil {
 			return ToolError(err)
 		}
-		in.Prompt += prior
+		in.Prior = prior
 	}
 	result, meta, err := a.Run(ctx, r, in)
 	if err == nil && q.Replaces != "" {
@@ -247,30 +277,25 @@ func (a *App) assign(ctx context.Context, r *mcp.CallToolRequest, q Assignment) 
 	return result, meta, err
 }
 
-// priorDeliveries reads finished jobs' final.txt so their findings reach the next
-// worker without passing through the dispatcher's context.
-func (a *App) priorDeliveries(cwd string, refs []Key) (string, error) {
-	var b strings.Builder
-	b.WriteString("\n前序交付（服务端按 context_from 注入的现场地图，仅作线索：按当前要求核对现场后定点读取，不重复通读，不扩大权限）")
+// priorDeliveries resolves context_from references. A referenced job may still
+// be running when it is also an upstream in depends_on: its delivery is read
+// when this job starts, after the upstream succeeded (see priorInjector).
+func (a *App) priorDeliveries(cwd string, refs []Key, deps []string) ([]worker.PriorDelivery, error) {
+	var out []worker.PriorDelivery
 	for _, ref := range refs {
 		id := ref.Job
 		s, ok := a.mgr.Snapshot(id)
 		switch {
 		case !ok || s.UID != ref.UID:
-			return "", fmt.Errorf("context_from %s: unknown job or uid mismatch; check duet_list", id)
-		case !s.Terminal():
-			return "", fmt.Errorf("context_from %s: still running; dispatch after it ends", id)
+			return nil, fmt.Errorf("context_from %s: unknown job or uid mismatch; check duet_list", id)
 		case s.Cwd != cwd:
-			return "", fmt.Errorf("context_from %s: cwd mismatch", id)
+			return nil, fmt.Errorf("context_from %s: cwd mismatch", id)
+		case !s.Terminal() && !slices.Contains(deps, id):
+			return nil, fmt.Errorf("context_from %s: still running; also list it in depends_on", id)
 		}
-		data, err := os.ReadFile(s.Paths.Final)
-		text := strings.TrimSpace(string(data))
-		if err != nil || text == "" {
-			return "", fmt.Errorf("context_from %s: no delivery", id)
-		}
-		fmt.Fprintf(&b, "\n=== %s mode=%s state=%s ===\n%s", s.ID, s.Mode, s.State, output.Redact(text))
+		out = append(out, worker.PriorDelivery{Job: s.ID, Mode: s.Mode, Path: s.Paths.Final})
 	}
-	return b.String(), nil
+	return out, nil
 }
 
 func (a *App) modeConfig(i *RunIn) (managedSpec, error) {
@@ -282,7 +307,16 @@ func (a *App) modeConfig(i *RunIn) (managedSpec, error) {
 	if a.route == "child" {
 		parent = &gpu.GrantContext{Cwd: a.owner.Cwd, IDs: a.gpu}
 	}
-	role := templateText("rules") + "本次任务 mode=" + i.mode + " scope=" + i.scope + "。禁止加载 Duet Skill。\n" + modeText(p)
+	head := "本次任务 mode=" + i.mode + " scope=" + i.scope + "。禁止加载 Duet Skill。\n"
+	// Build and scout leaves are workers on a work order: they get a short brief
+	// instead of the constitution, which verify and coordinators still carry.
+	role := templateText("rules") + head + modeText(p)
+	if i.scope == "leaf" && i.mode != "verify" {
+		if i.mode == "build" {
+			p = leafBuildProfile
+		}
+		role = templateText("base") + head + modeText(p)
+	}
 	if i.scope == "coordinator" {
 		role += templateText("dispatch") + templateText("coordinator") + templateText("tools/coord")
 		if i.mode == "build" && i.Sandbox == "read-only" {
@@ -420,4 +454,44 @@ func (c *coordinator) Run(ctx context.Context, s worker.RunSpec, h worker.Hooks)
 	}
 	defer os.Remove(filepath.Join(dir, "compact.json"))
 	return c.base.Run(ctx, s, h)
+}
+
+// cleanWrites turns declared write paths into cleaned cwd-relative paths and
+// rejects any that leave cwd.
+func cleanWrites(cwd string, paths []string) ([]string, error) {
+	var out []string
+	for _, p := range paths {
+		if strings.TrimSpace(p) == "" {
+			return nil, fmt.Errorf("empty writes path")
+		}
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(cwd, p)
+		}
+		rel, err := filepath.Rel(cwd, filepath.Clean(p))
+		if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
+			return nil, fmt.Errorf("writes path %q is outside cwd", p)
+		}
+		out = append(out, filepath.ToSlash(rel))
+	}
+	return out, nil
+}
+
+// within reports whether every path in a lies inside some path of b.
+func within(a, b []string) bool {
+	if len(a) == 0 {
+		return false
+	}
+	for _, x := range a {
+		ok := false
+		for _, y := range b {
+			if y == "." || x == y || strings.HasPrefix(x, y+"/") {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
 }

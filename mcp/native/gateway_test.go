@@ -23,7 +23,7 @@ func TestSharedSkill(t *testing.T) {
 	}
 	_, body, _ := strings.Cut(b.String(), "## 共同规则")
 	common, adapter, ok := strings.Cut(body, "## 工具接入")
-	if !ok || strings.Count(common, "### ") != 5 || strings.Contains(common, "codex_run") || strings.Contains(common, "duet_run") || !strings.Contains(adapter, "duet_run") || strings.Contains(adapter, "spawn_agent") {
+	if !ok || strings.Count(common, "### ") != 6 || strings.Contains(common, "codex_run") || strings.Contains(common, "duet_run") || !strings.Contains(adapter, "duet_run") || strings.Contains(adapter, "spawn_agent") {
 		t.Fatalf("common=%q adapter=%q", common, adapter)
 	}
 }
@@ -269,7 +269,8 @@ func TestContextFromInjectsPriorDelivery(t *testing.T) {
 	home, _ := filepath.EvalSymlinks(t.TempDir())
 	cwd, _ := filepath.EvalSymlinks(t.TempDir())
 	other, _ := filepath.EvalSymlinks(t.TempDir())
-	t.Setenv("FAKE_CODEX_SCENARIO", "success")
+	t.Setenv("FAKE_CODEX_SCENARIO", "sleep")
+	t.Setenv("FAKE_CODEX_SLEEP_MS", "400")
 	cfg := config.Default()
 	cfg.JobsDir = filepath.Join(home, "jobs")
 	cfg.MaxConcurrency = 4
@@ -283,7 +284,7 @@ func TestContextFromInjectsPriorDelivery(t *testing.T) {
 		CoordinatorKeep: 200,
 	}
 	a.hierarchy = &hierarchy{}
-	mgr, e := jobs.New(cfg, &coordinator{base: &codex.ExecRunner{Bin: fakeCodex}, a: a})
+	mgr, e := jobs.New(cfg, &coordinator{base: priorInjector{&codex.ExecRunner{Bin: fakeCodex}}, a: a})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -298,31 +299,42 @@ func TestContextFromInjectsPriorDelivery(t *testing.T) {
 	if _, _, e = a.assign(ctx, nil, Assignment{Mode: "scout", Cwd: cwd, Prompt: "scout-marker"}); e != nil {
 		t.Fatal(e)
 	}
-	scout, ok := mgr.Wait(ctx, "scout-1", 5*time.Second)
-	if !ok || scout.State != jobs.Succeeded || scout.Scope != "leaf" || scout.Sandbox != "read-only" {
-		t.Fatalf("scout failed: %+v", scout)
+	scout, _ := mgr.Snapshot("scout-1")
+	if scout.Scope != "leaf" || scout.Sandbox != "read-only" {
+		t.Fatalf("scout shape: %+v", scout)
 	}
 	ref := []Key{{Job: "scout-1", UID: scout.UID}}
 	for name, q := range map[string]Assignment{
-		"verify consumer": {Mode: "verify", Scope: "leaf", Cwd: cwd, Prompt: "x", ContextFrom: ref},
-		"unknown job":     {Mode: "build", Scope: "leaf", Cwd: cwd, Prompt: "x", ContextFrom: []Key{{Job: "build-9", UID: scout.UID}}},
-		"reused id":       {Mode: "build", Scope: "leaf", Cwd: cwd, Prompt: "x", ContextFrom: []Key{{Job: "scout-1", UID: "stale"}}},
-		"cwd mismatch":    {Mode: "build", Scope: "leaf", Cwd: other, Prompt: "x", ContextFrom: ref},
+		"verify consumer":         {Mode: "verify", Scope: "leaf", Cwd: cwd, Prompt: "x", ContextFrom: ref, DependsOn: []string{"scout-1"}},
+		"running without depends": {Mode: "build", Scope: "leaf", Cwd: cwd, Prompt: "x", ContextFrom: ref},
+		"unknown job":             {Mode: "build", Scope: "leaf", Cwd: cwd, Prompt: "x", ContextFrom: []Key{{Job: "build-9", UID: scout.UID}}},
+		"reused id":               {Mode: "build", Scope: "leaf", Cwd: cwd, Prompt: "x", ContextFrom: []Key{{Job: "scout-1", UID: "stale"}}, DependsOn: []string{"scout-1"}},
+		"cwd mismatch":            {Mode: "build", Scope: "leaf", Cwd: other, Prompt: "x", ContextFrom: ref, DependsOn: []string{"scout-1"}},
+		"writes outside cwd":      {Mode: "build", Scope: "leaf", Cwd: cwd, Prompt: "x", Writes: []string{"../elsewhere"}},
+		"writes on verify":        {Mode: "verify", Scope: "leaf", Cwd: cwd, Prompt: "x", Writes: []string{"a"}},
+		"bad effort":              {Mode: "build", Scope: "leaf", Cwd: cwd, Prompt: "x", Effort: "turbo"},
 	} {
 		if _, _, err := a.assign(ctx, nil, q); err == nil {
 			t.Fatalf("%s accepted", name)
 		}
 	}
-	if _, _, e = a.assign(ctx, nil, Assignment{Mode: "build", Scope: "leaf", Cwd: cwd, Prompt: "build-marker", ContextFrom: ref}); e != nil {
+	// Dispatched while the scout still runs: the delivery is injected at start.
+	// The build echoes its prompt, so switch the fake worker once the scout runs.
+	for s, _ := mgr.Snapshot("scout-1"); s.State != jobs.Running; s, _ = mgr.Snapshot("scout-1") {
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	t.Setenv("FAKE_CODEX_SCENARIO", "success")
+	if _, _, e = a.assign(ctx, nil, Assignment{Mode: "build", Scope: "leaf", Cwd: cwd, Prompt: "build-marker", ContextFrom: ref, DependsOn: []string{"scout-1"}, Writes: []string{"pkg"}}); e != nil {
 		t.Fatal(e)
 	}
 	s, ok := mgr.Wait(ctx, mgr.List(1, "")[0].ID, 5*time.Second)
-	if !ok || s.State != jobs.Succeeded || s.Mode != "build" {
+	if !ok || s.State != jobs.Succeeded || s.Mode != "build" || len(s.Writes) != 1 || s.Writes[0] != "pkg" {
 		t.Fatalf("build failed: %+v", s)
 	}
 	got, _ := os.ReadFile(s.Paths.Final)
-	if !strings.Contains(string(got), "=== scout-1 mode=scout") || !strings.Contains(string(got), "scout-marker") {
-		t.Fatalf("prior delivery not injected: %q", got)
+	if !strings.Contains(string(got), "=== scout-1 mode=scout") || !strings.Contains(string(got), "slept") {
+		t.Fatalf("prior delivery not injected at start: %q", got)
 	}
 }
 
@@ -344,6 +356,8 @@ func TestReceiptGates(t *testing.T) {
 		{"build_clean", "build", "【完成】已改完\n【红线核查】\n#1 不涉及：x\n#2 不涉及：x\n#3 涉及：跑了单测\n#4 不涉及：x\n#5 不涉及：x\n#6 不涉及：x\n#7 不涉及：x\n#8 不涉及：x\n", ""},
 		{"build_no_redlines", "build", "【完成】已改完", " redlines=MISSING#1,2,3,4,5,6,7,8"},
 		{"scout_map", "scout", "【现场地图】a.go:Foo L10-40", ""},
+		{"leaf_build_proof", "leaf:build", "【完成】x\n【验证】go test ./... 12 passed 0 failed 0 skipped\n【防御净增】+0/-0", ""},
+		{"leaf_build_lazy", "leaf:build", "【完成】x\n【防御净增】+0/-0", " proof=MISSING:验证"},
 		{"scout_no_map", "scout", "看了一圈", " map=MISSING"},
 	}
 	for _, tc := range cases {
@@ -352,9 +366,14 @@ func TestReceiptGates(t *testing.T) {
 			if err := os.WriteFile(p, []byte(tc.body), 0600); err != nil {
 				t.Fatal(err)
 			}
+			scope, mode, ok := strings.Cut(tc.mode, ":")
+			if !ok {
+				scope, mode = "", tc.mode
+			}
 			got := receiptFlags(jobs.Snapshot{
 				State: jobs.Succeeded,
-				Mode:  tc.mode,
+				Mode:  mode,
+				Scope: scope,
 				Paths: jobs.Paths{Dir: dir, Final: p},
 			})
 			if got != tc.want {

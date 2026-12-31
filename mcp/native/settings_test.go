@@ -112,6 +112,9 @@ func TestLoadDuetConfigRejectsInvalid(t *testing.T) {
 		{"rel_home", `{"providers":{"a":{"backend":"codex","home":"rel/dir"}},"default_provider":"a"}`, "absolute"},
 		{"missing_home", `{"providers":{"a":{"backend":"codex","home":"/nonexistent-duet-pool-xyz"}},"default_provider":"a"}`, "unavailable"},
 		{"bad_concurrency", `{"providers":{"a":{"backend":"codex","max_concurrency":300}},"default_provider":"a"}`, "1..256"},
+		{"bad_effort_key", `{"providers":{"a":{"backend":"codex"}},"default_provider":"a","effort":{"leaf:deploy":"low"}}`, "effort"},
+		{"bad_effort_value", `{"providers":{"a":{"backend":"codex"}},"default_provider":"a","effort":{"scout":"turbo"}}`, "effort"},
+		{"bad_max_turns", `{"providers":{"a":{"backend":"codex"}},"default_provider":"a","leaf_max_turns":-1}`, "leaf_max_turns"},
 		{"bad_sandbox", `{"providers":{"a":{"backend":"codex","sandbox":"none"}},"default_provider":"a"}`, "sandbox must be"},
 		{"bad_override", `{"providers":{"a":{"backend":"codex"}},"default_provider":"a","overrides":{"leaf":"missing"}}`, "unknown provider"},
 	}
@@ -126,5 +129,25 @@ func TestLoadDuetConfigRejectsInvalid(t *testing.T) {
 				t.Fatalf("err = %v, want substring %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestEffortTable(t *testing.T) {
+	var c DuetConfig
+	for _, tc := range [][3]string{{"leaf", "scout", "medium"}, {"leaf", "build", "low"}, {"coordinator", "build", "medium"}, {"coordinator", "verify", "high"}, {"leaf", "verify", "high"}} {
+		if got := c.effortFor(tc[0], tc[1]); got != tc[2] {
+			t.Fatalf("default %s:%s = %q, want %q", tc[0], tc[1], got, tc[2])
+		}
+	}
+	c.Effort = map[string]string{"build": "high", "leaf:build": "low"}
+	if c.effortFor("leaf", "build") != "low" || c.effortFor("coordinator", "build") != "high" || c.effortFor("leaf", "scout") != "" {
+		t.Fatal("most specific key must win and missing roles stay unset")
+	}
+	if c.leafMaxTurns() != 40 {
+		t.Fatal("default leaf_max_turns")
+	}
+	zero := 0
+	if c.LeafMaxTurns = &zero; c.leafMaxTurns() != 0 {
+		t.Fatal("leaf_max_turns 0 must disable the cap")
 	}
 }
