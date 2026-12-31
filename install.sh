@@ -18,7 +18,7 @@ find_repo() {
     printf '%s\n' "$DUET_SRC"
     return
   fi
-  if [ -f "./mcp/native/go.mod" ] && [ -d "./skill/codex/duet" ]; then
+  if [ -f "./mcp/native/go.mod" ] && [ -f "./skill/go/SKILL.md" ]; then
     pwd
     return
   fi
@@ -36,22 +36,6 @@ backup_path() {
     mkdir -p "$dst_root"
     cp -Rp "$src" "$dst_root/$name"
   fi
-}
-
-install_codex_skill() {
-  repo="$1"
-  target="$HOME/.codex/skills/duet"
-  stamp=$(date +%Y%m%d-%H%M%S)
-  if [ -e "$target" ] || [ -L "$target" ]; then
-    backup="$HOME/.codex/skills-backup-duet-$stamp"
-    cp -Rp "$target" "$backup"
-    echo "Backup saved: $backup"
-  fi
-  mkdir -p "$HOME/.codex/skills"
-  rm -rf "$target"
-  cp -R "$repo/skill/codex/duet" "$target"
-  echo "Installed Duet Codex Skill -> $target"
-  echo "Restart Codex and start a new conversation to use Duet."
 }
 
 install_antigravity() {
@@ -89,7 +73,7 @@ install_antigravity() {
   mv -f "$stage_bin" "$duet_home/duet"
   ln -sf "$duet_home/duet" "$bin_dir/duet"
 
-  "$duet_home/duet" skill antigravity > "$skill_dir/SKILL.md"
+  "$duet_home/duet" skill > "$skill_dir/SKILL.md"
   cp "$repo/skill/go/workers.md" "$skill_dir/references/workers.md"
   cp "$repo/skill/go/handoff.md" "$skill_dir/references/handoff.md"
 
@@ -187,12 +171,8 @@ case "$MODE" in
     repo=$(find_repo)
     install_antigravity "$repo"
     ;;
-  codex)
-    repo=$(find_repo)
-    install_codex_skill "$repo"
-    ;;
   *)
-    echo "Usage: install.sh [antigravity|codex]" >&2
+    echo "Usage: install.sh [antigravity]  (Codex: ask your AI to follow docs/worker-config.md)" >&2
     exit 1
     ;;
 esac

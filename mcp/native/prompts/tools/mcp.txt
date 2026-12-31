@@ -1,0 +1,1 @@
+通过宿主的 MCP 调用方式使用 duet 服务的 duet_run / duet_watch / duet_summary 等工具（安装时按宿主实际工具名适配本段：如 Antigravity 经 call_mcp_tool 调用，Codex 直接调用）。监听用宿主的非守护后台命令能力（如 Antigravity 的 run_command、Codex 的 exec_command），保留任务号或命令会话。只有确认服务故障且宿主授权后，才可临时使用宿主内置子代理（如 invoke_subagent，或 duet_ 开头的内置子代理）。

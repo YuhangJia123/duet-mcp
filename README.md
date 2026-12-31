@@ -29,10 +29,12 @@
 
 > 装完后**重新加载一次 Antigravity** 即可生效；不会覆盖已有的其他 MCP 服务，也不会动你的桌面端 `~/.codex` / `~/.claude`。
 
-### 安装到 Codex（仅装 Skill，零 Go / Python 依赖）
+### 安装到 Codex（同一份 MCP Skill）
+
+Duet 只维护一份基于 MCP 的 Skill，Codex 与 Antigravity 共用；宿主差异（工具调用方式、后台监听命令）由安装的 AI 按「工具接入」一节自行适配。
 
 ```text
-请帮我从 https://github.com/YuhangJia123/duet-mcp 运行 curl -fsSL https://raw.githubusercontent.com/YuhangJia123/duet-mcp/main/install.sh | sh -s -- codex 安装 Duet 的 Codex Skill，并确认 ~/.codex/skills/duet/SKILL.md 已就绪。
+请帮我为 Codex 安装 Duet MCP（https://github.com/YuhangJia123/duet-mcp）：先按上面同样的只读检查与确认流程运行仓库的 install.sh 装好 duet 程序和 ~/.local/share/duet/duet.json，再按仓库 docs/worker-config.md 第 2 节用 duet skill 生成 ~/.codex/skills/duet/SKILL.md（把「工具接入」一节按 Codex 的实际工具名适配）、复制 references，并在 ~/.codex/config.toml 添加 mcp_servers.duet（args = ["serve", "codex"]），最后运行 duet doctor 并让 Codex 调一次 duet_list 验收。
 ```
 
 <details>
@@ -42,10 +44,7 @@
   ```sh
   curl -fsSL https://raw.githubusercontent.com/YuhangJia123/duet-mcp/main/install.sh | sh
   ```
-- **Codex（仅 Skill）**：
-  ```sh
-  curl -fsSL https://raw.githubusercontent.com/YuhangJia123/duet-mcp/main/install.sh | sh -s -- codex
-  ```
+- **Codex**：先运行上面同一条命令，再按 [docs/worker-config.md](docs/worker-config.md) 第 2 节接入 Codex 的 MCP 与 Skill。
 
 </details>
 

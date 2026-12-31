@@ -65,7 +65,7 @@ description: Duet 通用多 Agent 协作开发与独立审计工作流（2x2 正
 
 ## 工具接入
 
-通过 call_mcp_tool 调用 duet 的 duet_run / duet_watch / duet_summary 等工具。监听用非守护后台 run_command，保留任务号。只有确认服务故障且宿主授权后，才可临时使用 invoke_subagent。
+通过宿主的 MCP 调用方式使用 duet 服务的 duet_run / duet_watch / duet_summary 等工具（安装时按宿主实际工具名适配本段：如 Antigravity 经 call_mcp_tool 调用，Codex 直接调用）。监听用宿主的非守护后台命令能力（如 Antigravity 的 run_command、Codex 的 exec_command），保留任务号或命令会话。只有确认服务故障且宿主授权后，才可临时使用宿主内置子代理（如 invoke_subagent，或 duet_ 开头的内置子代理）。
 派单传 mode（build 或 verify）、可选 context_from（仅 build：已结束任务的 [{job,uid}] 列表，UID 从 duet_watch/duet_list 取，编号会回收重用故必须带 uid；服务端注入其交付原文，同 cwd，未结束会被拒）、可选 scope（默认 coordinator，明确小活可直传 leaf 自动退化 1 层）、绝对 cwd、prompt 与可选 depends_on。只读构建调查传 mode="build", read_only=true；独立审计传 mode="verify"。默认使用 CPU，仅在已配置 GPU 且用户明确授权时传 gpu_ids。coordinator 默认 timeout_sec=1800（用户明确不限时传 0）；leaf 默认 300 秒且强制 ephemeral。
 每个 listen 票据只启动一次 ~/.local/bin/duet listen TICKET。正常监听不轮询，监听不可用时每 300 秒最多查一次，用户询问时立即查 duet_watch(jobs=[短号],wait_sec=0)。
 重连先用 duet_list 和 duet_watch 核对 UID、依赖和目录。补充要求用 duet_steer(job,uid,message) 并核实 steer_hook；加时用 duet_time(job,uid,add_sec)；立即停止（同时级联取消下游）用 duet_cancel。

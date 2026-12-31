@@ -113,7 +113,7 @@ Duet 废除了旧版分散的 `host.json`、`policies.json`、`modules.json`，�
 
 ```sh
 mkdir -p ~/.codex/skills/duet/references
-~/.local/bin/duet skill codex-mcp > ~/.codex/skills/duet/SKILL.md
+~/.local/bin/duet skill > ~/.codex/skills/duet/SKILL.md
 cp skill/go/workers.md skill/go/handoff.md ~/.codex/skills/duet/references/
 ```
 

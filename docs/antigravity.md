@@ -32,7 +32,7 @@ codex login status
   (cd mcp/native && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=duet" -o "$bin" .)
   "$bin" doctor
   mkdir -p "$skill/references"
-  "$bin" skill antigravity > "$skill/SKILL.md"
+  "$bin" skill > "$skill/SKILL.md"
   cp skill/go/workers.md skill/go/handoff.md "$skill/references/"
   echo "$bin"
   command -v codex

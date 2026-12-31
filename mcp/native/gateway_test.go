@@ -17,18 +17,14 @@ import (
 )
 
 func TestSharedSkill(t *testing.T) {
-	var prev string
-	for _, host := range []string{"codex", "antigravity", "codex-mcp"} {
-		var b strings.Builder
-		if e := renderSkill(host, &b); e != nil {
-			t.Fatal(e)
-		}
-		_, body, _ := strings.Cut(b.String(), "## 共同规则")
-		common, adapter, ok := strings.Cut(body, "## 工具接入")
-		if !ok || strings.Count(common, "### ") != 4 || prev != "" && prev != common || strings.Contains(common, "codex_run") || strings.Contains(common, "duet_run") || strings.Contains(adapter, "spawn_agent") != (host == "codex") {
-			t.Fatalf("host=%s common=%q adapter=%q", host, common, adapter)
-		}
-		prev = common
+	var b strings.Builder
+	if e := renderSkill(&b); e != nil {
+		t.Fatal(e)
+	}
+	_, body, _ := strings.Cut(b.String(), "## 共同规则")
+	common, adapter, ok := strings.Cut(body, "## 工具接入")
+	if !ok || strings.Count(common, "### ") != 4 || strings.Contains(common, "codex_run") || strings.Contains(common, "duet_run") || !strings.Contains(adapter, "duet_run") || strings.Contains(adapter, "spawn_agent") {
+		t.Fatalf("common=%q adapter=%q", common, adapter)
 	}
 }
 

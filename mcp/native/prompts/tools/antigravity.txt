@@ -1,1 +1,0 @@
-通过 call_mcp_tool 调用 duet 的 duet_run / duet_watch / duet_summary 等工具。监听用非守护后台 run_command，保留任务号。只有确认服务故障且宿主授权后，才可临时使用 invoke_subagent。

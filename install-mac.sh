@@ -35,8 +35,7 @@ del(.mcpServers["sol-worker","astra-worker"]) |
   env: (($prev.env // {}) | del(.CODEX_MCP_MAX_CONCURRENCY)),
   enabledTools: $tools[0]
 })' "$B/mcp_config.json" > "$B/config.new"
-"$bin" skill codex > "$B/native.new"
-"$bin" skill antigravity > "$B/skill.new"
+"$bin" skill > "$B/skill.new"
 replace_file(){
  stage=$(mktemp "$2.XXXXXXXX")
  cp "$1" "$stage"
@@ -51,9 +50,10 @@ rollback(){
 }
 cmp "$B/mcp_config.json" "$C"
 trap 'rollback' EXIT
-mkdir -p "$S/references" "$N"
+mkdir -p "$S/references"
 replace_file "$bin" "$D/duet" 700
-replace_file "$B/native.new" "$N/SKILL.md" 600
+# Codex shares the single MCP Skill; refresh it only where Codex was already wired to Duet.
+if [ -d "$N" ]; then replace_file "$B/skill.new" "$N/SKILL.md" 600; fi
 replace_file "$B/skill.new" "$S/SKILL.md" 600
 for f in workers handoff; do replace_file "skill/go/$f.md" "$S/references/$f.md" 600; done
 
