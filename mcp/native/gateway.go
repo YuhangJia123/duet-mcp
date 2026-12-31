@@ -49,6 +49,9 @@ type Assignment struct {
 	Images    []string `json:"images,omitempty"`
 	Schema    string   `json:"output_schema,omitempty"`
 	Ephemeral bool     `json:"ephemeral,omitempty"`
+	// ContextFrom names finished jobs whose deliveries the gateway injects server-side,
+	// so the dispatcher passes IDs instead of retyping their findings.
+	ContextFrom []Key `json:"context_from,omitempty" jsonschema:"仅 mode=build：同一 cwd 下已结束任务的 job+uid（如侦察 leaf）；服务端把其交付原文注入本单，派单方无需转述。verify 禁用"`
 }
 
 func gateway(a *App) *mcp.Server {
@@ -216,6 +219,16 @@ func (a *App) assign(ctx context.Context, r *mcp.CallToolRequest, q Assignment) 
 			return ToolError(fmt.Errorf("unknown original task"))
 		}
 	}
+	if len(q.ContextFrom) > 0 {
+		if q.Mode != "build" {
+			return ToolError(fmt.Errorf("context_from is build-only; verify must cold start"))
+		}
+		prior, err := a.priorDeliveries(cwd, q.ContextFrom)
+		if err != nil {
+			return ToolError(err)
+		}
+		in.Prompt += prior
+	}
 	result, meta, err := a.Run(ctx, r, in)
 	if err == nil && q.Replaces != "" {
 		if a.replacements == nil {
@@ -225,6 +238,32 @@ func (a *App) assign(ctx context.Context, r *mcp.CallToolRequest, q Assignment) 
 		a.replacements[s.UID] = result.Content[0].(*mcp.TextContent).Text
 	}
 	return result, meta, err
+}
+
+// priorDeliveries reads finished jobs' final.txt so their findings reach the next
+// worker without passing through the dispatcher's context.
+func (a *App) priorDeliveries(cwd string, refs []Key) (string, error) {
+	var b strings.Builder
+	b.WriteString("\n前序交付（服务端按 context_from 注入的现场地图，仅作线索：按当前要求核对现场后定点读取，不重复通读，不扩大权限）")
+	for _, ref := range refs {
+		id := ref.Job
+		s, ok := a.mgr.Snapshot(id)
+		switch {
+		case !ok || s.UID != ref.UID:
+			return "", fmt.Errorf("context_from %s: unknown job or uid mismatch; check duet_list", id)
+		case !s.Terminal():
+			return "", fmt.Errorf("context_from %s: still running; dispatch after it ends", id)
+		case s.Cwd != cwd:
+			return "", fmt.Errorf("context_from %s: cwd mismatch", id)
+		}
+		data, err := os.ReadFile(s.Paths.Final)
+		text := strings.TrimSpace(string(data))
+		if err != nil || text == "" {
+			return "", fmt.Errorf("context_from %s: no delivery", id)
+		}
+		fmt.Fprintf(&b, "\n=== %s mode=%s state=%s ===\n%s", s.ID, s.Mode, s.State, output.Redact(text))
+	}
+	return b.String(), nil
 }
 
 func (a *App) modeConfig(i *RunIn) (managedSpec, error) {

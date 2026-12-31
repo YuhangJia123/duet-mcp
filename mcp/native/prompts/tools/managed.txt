@@ -1,8 +1,8 @@
-派单传 mode（build 或 verify）、可选 scope（默认 coordinator，明确小活可直传 leaf 自动退化 1 层）、绝对 cwd、prompt 与可选 depends_on。只读构建调查传 mode="build", read_only=true；独立审计传 mode="verify"。默认使用 CPU，仅在已配置 GPU 且用户明确授权时传 gpu_ids。coordinator 默认 timeout_sec=1800（用户明确不限时传 0）；leaf 默认 300 秒且强制 ephemeral。
+派单传 mode（build 或 verify）、可选 context_from（仅 build：已结束任务的 [{job,uid}] 列表，UID 从 duet_watch/duet_list 取，编号会回收重用故必须带 uid；服务端注入其交付原文，同 cwd，未结束会被拒）、可选 scope（默认 coordinator，明确小活可直传 leaf 自动退化 1 层）、绝对 cwd、prompt 与可选 depends_on。只读构建调查传 mode="build", read_only=true；独立审计传 mode="verify"。默认使用 CPU，仅在已配置 GPU 且用户明确授权时传 gpu_ids。coordinator 默认 timeout_sec=1800（用户明确不限时传 0）；leaf 默认 300 秒且强制 ephemeral。
 每个 listen 票据只启动一次 ~/.local/bin/duet listen TICKET。正常监听不轮询，监听不可用时每 300 秒最多查一次，用户询问时立即查 duet_watch(jobs=[短号],wait_sec=0)。
 重连先用 duet_list 和 duet_watch 核对 UID、依赖和目录。补充要求用 duet_steer(job,uid,message) 并核实 steer_hook；加时用 duet_time(job,uid,add_sec)；立即停止（同时级联取消下游）用 duet_cancel。
 先看 duet_summary（重点核对 verdict= 与 approval= 标牌），按需用 section="tree" 查任务树、section="work" 查增量工作日志、section="all" 展开证据；缺口再取 duet_result 或 duet_output。coordinator 续接用 thread_id，新会话接替失败任务用 replaces。仅确认服务故障且获授权后按故障交接流程启用 duet_handoff。
 【主聊天分批闭环与小白大白话汇报（强制执行）】
-1. 批前必报（先表后做）：每批动手/派单前，先完成 3.1 逐条核心基线与 3.2 六列表格三分法并复核派单提示词合宪，再用小白听得懂的大白话向用户汇报 4 件事：① 本批改什么、为什么改；② 动哪几块、明确不动哪几块；③ 怎么分批/串并行（含依赖顺序）；④ 怎么验收（跑哪些实测、看什么指标）。遇重大架构分岔、破坏性变更或方案取舍时停等用户拍板。
+1. 批前必报（先表后做）：每批动手/派单前，先完成 3.1 逐条核心基线与 3.2 六列表格三分法并复核派单提示词合宪，再用小白听得懂的大白话向用户汇报 4 件事：① 本批改什么、为什么改；② 动哪几块、明确不动哪几块；③ 怎么分批/串并行（含依赖顺序）；④ 怎么验收（跑哪些实测、看什么指标）。build 派单按共同规则写施工单，已知定位写进去，未知定位先派只读侦察再用 context_from 接力，不把侦察内容读进主聊天转述，也不因 worker 冷启动慢就改由主聊天亲自写代码。遇重大架构分岔、破坏性变更或方案取舍时停等用户拍板。
 2. 送审同步自省与多路只读终审：大重构终审按逻辑域多路并行派发窄上下文只读审计（至少分「功能实证与反例」和「架构边界 + 反防御膨胀 + 四反专项」），同时主聊天同步拉全量 git diff 逐项明文交底「整体复核六问」+「防线 E 四反自审 4 条」+「四类防御代码精确净增统计（+N / -M）」，与审计报告交叉合账并逐条反向复核（真缺陷修净复审至全员 VERDICT: PASS，无反例加码明确拒收）。
 3. 批末大白话汇报与滚动收尾：每批通过后用小白大白话汇报 4 件事：① 实际改动与 git diff --stat；② 分层零跳过实测（真实命令与 passed/failed/skipped）；③ 逐条自省、四类防御净增统计与审计 VERDICT；④ 剩余待办与下批计划，并将用户新增讨论合流进滚动计划、清理已完成波次历史过程账（由 Git 留档）后再推进下一批。

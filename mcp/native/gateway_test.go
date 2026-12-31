@@ -269,6 +269,64 @@ func TestDirectLeafDispatchCollapsesToOneLevel(t *testing.T) {
 	}
 }
 
+func TestContextFromInjectsPriorDelivery(t *testing.T) {
+	home, _ := filepath.EvalSymlinks(t.TempDir())
+	cwd, _ := filepath.EvalSymlinks(t.TempDir())
+	other, _ := filepath.EvalSymlinks(t.TempDir())
+	t.Setenv("FAKE_CODEX_SCENARIO", "success")
+	cfg := config.Default()
+	cfg.JobsDir = filepath.Join(home, "jobs")
+	cfg.MaxConcurrency = 4
+	pol, _ := policy.New("", false)
+	a := newApp(cfg, nil, pol)
+	a.home = home
+	a.route = "antigravity"
+	a.duetCfg = DuetConfig{
+		Providers:       map[string]ProviderConfig{"codex-primary": {Backend: "codex", CLI: fakeCodex, MaxConcurrency: 4}},
+		DefaultProvider: "codex-primary",
+		CoordinatorKeep: 200,
+	}
+	a.hierarchy = &hierarchy{}
+	mgr, e := jobs.New(cfg, &coordinator{base: &codex.ExecRunner{Bin: fakeCodex}, a: a})
+	if e != nil {
+		t.Fatal(e)
+	}
+	a.mgr = mgr
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	defer mgr.Shutdown(ctx)
+
+	if _, _, e = a.assign(ctx, nil, Assignment{Mode: "verify", Scope: "leaf", Cwd: cwd, Prompt: "scout-marker"}); e != nil {
+		t.Fatal(e)
+	}
+	scout, ok := mgr.Wait(ctx, "verify-1", 5*time.Second)
+	if !ok || scout.State != jobs.Succeeded {
+		t.Fatalf("scout failed: %+v", scout)
+	}
+	ref := []Key{{Job: "verify-1", UID: scout.UID}}
+	for name, q := range map[string]Assignment{
+		"verify consumer": {Mode: "verify", Scope: "leaf", Cwd: cwd, Prompt: "x", ContextFrom: ref},
+		"unknown job":     {Mode: "build", Scope: "leaf", Cwd: cwd, Prompt: "x", ContextFrom: []Key{{Job: "build-9", UID: scout.UID}}},
+		"reused id":       {Mode: "build", Scope: "leaf", Cwd: cwd, Prompt: "x", ContextFrom: []Key{{Job: "verify-1", UID: "stale"}}},
+		"cwd mismatch":    {Mode: "build", Scope: "leaf", Cwd: other, Prompt: "x", ContextFrom: ref},
+	} {
+		if _, _, err := a.assign(ctx, nil, q); err == nil {
+			t.Fatalf("%s accepted", name)
+		}
+	}
+	if _, _, e = a.assign(ctx, nil, Assignment{Mode: "build", Scope: "leaf", Cwd: cwd, Prompt: "build-marker", ContextFrom: ref}); e != nil {
+		t.Fatal(e)
+	}
+	s, ok := mgr.Wait(ctx, mgr.List(1, "")[0].ID, 5*time.Second)
+	if !ok || s.State != jobs.Succeeded || s.Mode != "build" {
+		t.Fatalf("build failed: %+v", s)
+	}
+	got, _ := os.ReadFile(s.Paths.Final)
+	if !strings.Contains(string(got), "=== verify-1 mode=verify") || !strings.Contains(string(got), "scout-marker") {
+		t.Fatalf("prior delivery not injected: %q", got)
+	}
+}
+
 func TestReceiptGates(t *testing.T) {
 	dir := t.TempDir()
 	cases := []struct {
