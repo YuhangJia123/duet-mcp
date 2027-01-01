@@ -14,16 +14,21 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// The ledger is the dispatcher's external memory. A main chat that rolls a DAG
-// lane by lane forgets across context compaction; the ledger keeps one row per
-// lane (latest entry per key) on disk, and its summary lists every finished or
-// held job no entry has accounted for yet, so a returned delivery cannot be
-// silently dropped. Children keep using work_log; both share notebook.
+// The ledger is the dispatcher's external memory, in two layers. Each entry has
+// a one-line brief and a content body. summary shows only the brief layer: the
+// goal row pinned first, one row per open lane (latest entry per key), the ended
+// or held jobs no entry has settled, and how many entries were written since
+// the last 整理 entry, so the dispatcher re-reads the whole picture on time
+// instead of sinking into one lane. history shows the content layer. Children
+// keep using work_log; both share notebook.
 type ledgerQuery struct {
 	logQuery
 	Ledger string   `json:"ledger" jsonschema:"账本名（项目或波次，如 wave-A5）；同名即同一本，跨会话与上下文压缩保留"`
 	Jobs   []string `json:"jobs,omitempty" jsonschema:"put/resolve：本条结清的任务 ID（记录其 UID），结清后不再出现在待入账"`
+	Every  int      `json:"review_every,omitempty" jsonschema:"summary：距上次「整理」记录满多少条提示该整理了（默认 8）"`
 }
+
+const goalKey = "goal"
 
 var ledgerName = regexp.MustCompile(`^[\pL\pN_.-]{1,64}$`)
 
@@ -97,9 +102,12 @@ func (a *App) ledgerTool(_ context.Context, _ *mcp.CallToolRequest, q ledgerQuer
 	header := "ledger=" + q.Ledger
 	switch q.Action {
 	case "", "summary":
-		res, _, _ := n.read(header, 0, "", true)
+		every := q.Every
+		if every <= 0 {
+			every = 8
+		}
 		var b strings.Builder
-		b.WriteString(res.Content[0].(*mcp.TextContent).Text)
+		b.WriteString(n.brief(header, every))
 		if todo := n.pending(a.mgr.List(200, "")); len(todo) > 0 {
 			fmt.Fprintf(&b, "\n待入账 %d（复核后 put 并在 jobs 里结清）：", len(todo))
 			for _, s := range todo {
@@ -110,6 +118,9 @@ func (a *App) ledgerTool(_ context.Context, _ *mcp.CallToolRequest, q ledgerQuer
 	case "history":
 		return n.read(header, q.Since, q.Key, false)
 	case "put", "resolve":
+		if q.Action == "put" && strings.TrimSpace(q.Brief) == "" {
+			return ToolError(fmt.Errorf("ledger put needs brief: one line the summary shows"))
+		}
 		var uids []string
 		for _, id := range q.Jobs {
 			s, ok := a.mgr.Snapshot(id)
@@ -122,4 +133,51 @@ func (a *App) ledgerTool(_ context.Context, _ *mcp.CallToolRequest, q ledgerQuer
 		return n.put(path, q.logQuery)
 	}
 	return ToolError(fmt.Errorf("unknown action"))
+}
+
+// brief renders the summary layer: goal first, then the latest entry of every
+// open lane by its brief, closed lanes counted, and the review reminder.
+func (n *notebook) brief(header string, every int) string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	latest := map[string]note{}
+	var order []string
+	since := 0
+	for _, x := range n.entries {
+		if _, ok := latest[x.Key]; !ok {
+			order = append(order, x.Key)
+		}
+		latest[x.Key] = x
+		since++
+		if x.Kind == "整理" {
+			since = 0
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s total=%d since_review=%d", header, len(n.entries), since)
+	if since >= every {
+		fmt.Fprintf(&b, " ⚠ 距上次整理已 %d 条：读全貌、对照 goal 做全量整理，记一条 kind=整理", since)
+	}
+	if g, ok := latest[goalKey]; ok {
+		fmt.Fprintf(&b, "\n目标 【%s】 %s", g.Brief, oneLine(g.Text, 300))
+	} else {
+		b.WriteString("\n目标 未记录：先 put key=goal（目的、指标、基线、验收口径）")
+	}
+	closed := 0
+	for _, k := range order {
+		x := latest[k]
+		if k == goalKey {
+			continue
+		}
+		if x.Closed {
+			closed++
+			continue
+		}
+		fmt.Fprintf(&b, "\n#%d %s %s 【%s】", x.Seq, x.Kind, x.Key, x.Brief)
+	}
+	if closed > 0 {
+		fmt.Fprintf(&b, "\n已结清 %d 条线（history 查）", closed)
+	}
+	b.WriteString("\n内容层：history（可加 key）")
+	return b.String()
 }

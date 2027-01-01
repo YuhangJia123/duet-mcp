@@ -75,7 +75,7 @@ func gateway(a *App) *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{Name: "duet_cancel", Description: "取消任务（含否决挂起任务）并级联取消依赖它的下游"}, a.Cancel)
 	mcp.AddTool(s, &mcp.Tool{Name: "duet_release", Description: "复核通过后放行挂起（held）任务，下游随即启动"}, a.Release)
 	if a.route != "child" {
-		mcp.AddTool(s, &mcp.Tool{Name: "duet_ledger", Description: "派单方账本（外部记忆）：summary 看每条线最新一行与待入账任务；put/resolve 按线路 key 记结论与待办并结清 jobs；history 翻全量。上下文压缩后先读 summary"}, a.ledgerTool)
+		mcp.AddTool(s, &mcp.Tool{Name: "duet_ledger", Description: "派单方账本（外部记忆，摘要+内容两层）：summary 只看摘要层——置顶 goal、每条线最新一句 brief、待入账任务、距上次整理条数与提醒；put 必填 brief（一句≤80字）与 text（内容），jobs 结清任务，kind=整理 记一次全量整理；history（可加 key）看内容层。上下文压缩后先读 summary"}, a.ledgerTool)
 	}
 	mcp.AddTool(s, &mcp.Tool{Name: "duet_time", Description: "按 UID 追加运行秒数"}, a.Time)
 	if a.unified() {

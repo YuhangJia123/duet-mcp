@@ -18,6 +18,7 @@ import (
 type note struct {
 	Seq             int
 	Key, Kind, Text string
+	Brief           string `json:",omitempty"` // one-line summary shown by the ledger summary; Text is the content
 	Closed          bool
 	Jobs            string `json:",omitempty"` // comma-joined job UIDs this entry accounts for (ledger)
 	At              int64  `json:",omitempty"` // unix seconds the entry was written
@@ -41,6 +42,7 @@ type logQuery struct {
 	Key    string `json:"key,omitempty"`
 	Kind   string `json:"kind,omitempty"`
 	Text   string `json:"text,omitempty"`
+	Brief  string `json:"brief,omitempty"`
 	Since  int    `json:"since,omitempty"`
 	jobs   string // resolved UIDs, set by the ledger
 }
@@ -54,7 +56,11 @@ func (n *notebook) put(path string, q logQuery) (*mcp.CallToolResult, any, error
 	if !noteKey.MatchString(q.Key) || body == "" || utf8.RuneCountInString(body) > 2400 {
 		return ToolError(fmt.Errorf("invalid key or text"))
 	}
-	x := note{Key: q.Key, Kind: q.Kind, Text: body, Closed: q.Action == "resolve", Jobs: q.jobs}
+	brief := output.Redact(strings.TrimSpace(q.Brief))
+	if utf8.RuneCountInString(brief) > 80 || strings.Contains(brief, "\n") {
+		return ToolError(fmt.Errorf("brief must be one line of at most 80 characters"))
+	}
+	x := note{Key: q.Key, Kind: q.Kind, Text: body, Brief: brief, Closed: q.Action == "resolve", Jobs: q.jobs}
 	for i := len(n.entries) - 1; i >= 0; i-- {
 		old := n.entries[i]
 		if old.Key != x.Key {
@@ -73,7 +79,7 @@ func (n *notebook) put(path string, q logQuery) (*mcp.CallToolResult, any, error
 		return ToolError(fmt.Errorf("unknown key"))
 	}
 	switch x.Kind {
-	case "目标", "验收", "完成", "发现", "证据", "决定", "待办", "下一步":
+	case "目标", "验收", "完成", "发现", "证据", "决定", "待办", "下一步", "状态", "整理":
 	default:
 		return ToolError(fmt.Errorf("missing or invalid kind"))
 	}
@@ -121,7 +127,11 @@ func (n *notebook) read(header string, since int, key string, summary bool) (*mc
 		if b.Len() >= 6000 {
 			break
 		}
-		fmt.Fprintf(&b, "\n#%d %s %s closed=%t %q", x.Seq, x.Kind, x.Key, x.Closed, x.Text)
+		fmt.Fprintf(&b, "\n#%d %s %s closed=%t", x.Seq, x.Kind, x.Key, x.Closed)
+		if x.Brief != "" {
+			fmt.Fprintf(&b, " 【%s】", x.Brief)
+		}
+		fmt.Fprintf(&b, " %q", x.Text)
 		cursor = i + 1
 	}
 	if summary {
