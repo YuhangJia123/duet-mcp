@@ -116,6 +116,7 @@
 - Claude 输出到上限被截断（`stop_reason=max_tokens`）判为失败并写明原因，不再显示成功。
 - 门禁：verify 与总包查 `redlines=`；build leaf 查【验证】【防御净增】（`proof=MISSING`）；scout 查【现场地图】；只读任务 `readonly=`；新增 build `writes=`。
 - 已上线：3 分钟早检（首次 `duet listen` 满 3 分钟提前返回一次 `EARLY_CHECK`）。
+- 已上线：早检扩为定时巡检（满 3 分钟、此后每 15 分钟 `duet listen` 提前返回 `PATROL`，对照施工单目的查偏离）。
 
 ### 5.6 进度
 

@@ -265,7 +265,7 @@ func connectTicket(ctx context.Context, home, ticket string, f *Fallback) error 
 		}
 		return t.Text, nil
 	}
-	armed, elapsed, first := false, -1, true
+	next, elapsed, first := -1, -1, true
 	for {
 		if f != nil {
 			line, err := call("duet_handoff", f)
@@ -286,8 +286,8 @@ func connectTicket(ctx context.Context, home, ticket string, f *Fallback) error 
 		wait := 30
 		if first {
 			wait = 0 // learn the run time before choosing how long to wait
-		} else if armed && elapsed < earlyCheck {
-			wait = min(wait, earlyCheck-max(elapsed, 0))
+		} else if next > 0 {
+			wait = max(1, min(wait, next-max(elapsed, 0)))
 		}
 		first = false
 		line, e := call("duet_watch", WatchInput{Jobs: []string{parts[1]}, Wait: wait})
@@ -309,26 +309,35 @@ func connectTicket(ctx context.Context, home, ticket string, f *Fallback) error 
 			fmt.Println(s)
 			return nil
 		}
-		// Early check: a listener that saw the job before its third minute
-		// returns once at that mark so the dispatcher can confirm it runs normally.
+		// Patrol: a listener returns at the first checkpoint after the run time
+		// it first saw, so each re-listen wakes the dispatcher at the next one.
 		elapsed = -1
 		for _, f := range fields {
 			if v, ok := strings.CutPrefix(f, "elapsed="); ok {
 				elapsed, _ = strconv.Atoi(strings.TrimSuffix(v, "s"))
 			}
 		}
-		if elapsed < earlyCheck {
-			armed = true
-		} else if armed {
+		if next < 0 {
+			next = patrolAt(elapsed)
+		} else if elapsed >= next {
 			s, e := call("duet_summary", Key{parts[1], parts[2]})
 			if e != nil {
 				return e
 			}
-			fmt.Println("EARLY_CHECK 任务已运行满 3 分钟仍在进行，本次监听提前返回。核对是否正常后对同一票据再 listen 一次（不再早检）。\n" + s)
+			fmt.Printf("PATROL 任务已运行 %ds 仍在进行，本次监听在巡检点提前返回。对照施工单目的核对是否偏离后，对同一票据再 listen（下一巡检点再返回）。\n%s\n", elapsed, s)
 			return nil
 		}
 	}
 }
 
-// earlyCheck is when a fresh listener wakes the dispatcher once (seconds of run time).
-var earlyCheck = 180
+// Patrol checkpoints in seconds of run time: the first at earlyCheck, then
+// every patrolEvery until the job ends.
+var earlyCheck, patrolEvery = 180, 900
+
+// patrolAt returns the first checkpoint strictly after run time e.
+func patrolAt(e int) int {
+	if e < earlyCheck {
+		return earlyCheck
+	}
+	return earlyCheck + ((e-earlyCheck)/patrolEvery+1)*patrolEvery
+}

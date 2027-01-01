@@ -72,15 +72,15 @@ func TestResidentClock(t *testing.T) {
 	}
 }
 
-func TestListenEarlyCheck(t *testing.T) {
+func TestListenPatrol(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("DUET_HOME", home)
 	t.Setenv("CODEX_BIN", fakeCodex)
 	t.Setenv("FAKE_CODEX_SCENARIO", "sleep")
-	t.Setenv("FAKE_CODEX_SLEEP_MS", "3500")
-	prev := earlyCheck
-	earlyCheck = 1
-	defer func() { earlyCheck = prev }()
+	t.Setenv("FAKE_CODEX_SLEEP_MS", "4500")
+	prevFirst, prevEvery := earlyCheck, patrolEvery
+	earlyCheck, patrolEvery = 1, 2
+	defer func() { earlyCheck, patrolEvery = prevFirst, prevEvery }()
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
@@ -125,10 +125,20 @@ func TestListenEarlyCheck(t *testing.T) {
 		}
 		return string(out)
 	}
-	if first := capture(); !strings.HasPrefix(first, "EARLY_CHECK") || !strings.Contains(first, " running ") {
-		t.Fatalf("first listen: %q", first)
+	for i := 1; i <= 2; i++ { // checkpoints at 1s and 3s of a 4.5s run
+		if out := capture(); !strings.HasPrefix(out, "PATROL") || !strings.Contains(out, " running ") {
+			t.Fatalf("listen %d: %q", i, out)
+		}
 	}
-	if second := capture(); strings.Contains(second, "EARLY_CHECK") || !strings.Contains(second, "succeeded") {
-		t.Fatalf("second listen: %q", second)
+	if last := capture(); strings.Contains(last, "PATROL") || !strings.Contains(last, "succeeded") {
+		t.Fatalf("final listen: %q", last)
+	}
+}
+
+func TestPatrolCheckpoints(t *testing.T) {
+	for _, c := range [][2]int{{-1, 180}, {0, 180}, {179, 180}, {180, 1080}, {1079, 1080}, {1080, 1980}, {5000, 5580}} {
+		if got := patrolAt(c[0]); got != c[1] {
+			t.Errorf("patrolAt(%d) = %d, want %d", c[0], got, c[1])
+		}
 	}
 }
