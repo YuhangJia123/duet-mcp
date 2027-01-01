@@ -25,7 +25,7 @@ func modeText(p modeProfile) string {
 // renderSkill writes the single MCP Skill; host-specific tool names live in
 // tools/mcp and are adapted by the installing agent.
 func renderSkill(w io.Writer) error {
-	fmt.Fprintf(w, "---\nname: duet\ndescription: Duet 通用多 Agent 协作开发与独立审计工作流（build / verify / scout 三模式 × 总包/叶子 + DAG 拓扑调度 + 硬门禁验证）。\n---\n\n# Duet\n\n## 共同规则\n\n%s\n%s\n## 工作模式\n", templateText("rules"), templateText("dispatch"))
+	fmt.Fprintf(w, "---\nname: duet\ndescription: Duet 通用多 Agent 协作开发与独立审计工作流（build / verify / scout 三模式 × 总包/叶子 + DAG 拓扑调度 + 硬门禁验证）。\n---\n\n# Duet\n\n## 主聊天工作流\n\n%s\n## 共同规则\n\n%s\n%s\n## 工作模式\n", templateText("main"), templateText("rules"), templateText("dispatch"))
 	for _, k := range []string{"build", "verify", "scout"} {
 		title := "mode=" + k
 		if k == "build" {
