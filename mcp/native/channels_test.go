@@ -648,3 +648,40 @@ func TestChannelProxyConfigValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestChannelUpstreamUnavailableFailsOver(t *testing.T) {
+	for _, failure := range []string{
+		"unexpected status 503 Service Unavailable: Service temporarily unavailable, url: https://a.example/v1/responses",
+		`HTTP 502 {"error":{"message":"Upstream service temporarily unavailable","type":"upstream_error"}}`,
+	} {
+		router := newChannelRouter(t.TempDir())
+		prov := ProviderConfig{
+			Backend: "codex",
+			Channels: []ChannelConfig{
+				{Name: "down", MaxConcurrency: 50, CooldownSec: 300, Env: map[string]string{"OPENAI_BASE_URL": "https://a.example/v1"}},
+				{Name: "up", MaxConcurrency: 50, CooldownSec: 300, Env: map[string]string{"OPENAI_BASE_URL": "https://b.example/v1"}},
+			},
+		}
+		fake := &fakeChannelBackend{fn: func(spec worker.RunSpec) (worker.RunResult, error) {
+			if spec.Env["OPENAI_BASE_URL"] == "https://a.example/v1" {
+				return worker.RunResult{ExitCode: 1, Failure: failure}, nil
+			}
+			return worker.RunResult{ExitCode: 0, LastMessage: "ok"}, nil
+		}}
+		choice := &channelChoice{}
+		choice.set(prov.Channels[0])
+		runner := &channelRunner{base: fake, router: router, provName: "codexworker", provCfg: prov, choice: choice}
+		res, err := runner.Run(context.Background(), worker.RunSpec{}, worker.Hooks{})
+		if err != nil || res.ExitCode != 0 || len(fake.calls) != 2 {
+			t.Fatalf("%q: res=%+v err=%v calls=%d, want failover to the second pool", failure, res, err, len(fake.calls))
+		}
+		s, ch, err := router.reserve("codexworker", prov, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.Close()
+		if ch.Name != "up" {
+			t.Fatalf("%q: next reservation = %q, want the down pool cooling", failure, ch.Name)
+		}
+	}
+}

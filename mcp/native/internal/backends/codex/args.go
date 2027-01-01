@@ -72,6 +72,11 @@ func BuildManagedFlags(spec worker.RunSpec, hookBin string) []string {
 // channelProviderName is the model provider a channel installs for one run.
 const channelProviderName = "duet-channel"
 
+// channelAttempts is how many times Codex tries one channel before it exits and
+// duet moves to the next pool. Codex nests request retries inside stream
+// retries (attempts multiply), so only the stream layer retries.
+const channelAttempts = 5
+
 // channelProviderFlags makes a channel's endpoint authoritative. Codex reads
 // OPENAI_BASE_URL only for its built-in provider, so a home config that selects
 // its own provider would silently win; defining and selecting a run-scoped
@@ -87,6 +92,8 @@ func channelProviderFlags(env map[string]string) []string {
 		"-c", prefix + "name=" + strconv.Quote(channelProviderName),
 		"-c", prefix + "base_url=" + strconv.Quote(url),
 		"-c", prefix + "wire_api=" + strconv.Quote("responses"),
+		"-c", prefix + "request_max_retries=0",
+		"-c", fmt.Sprintf("%sstream_max_retries=%d", prefix, channelAttempts-1),
 	}
 	if env["OPENAI_API_KEY"] != "" {
 		flags = append(flags, "-c", prefix+"env_key="+strconv.Quote("OPENAI_API_KEY"))

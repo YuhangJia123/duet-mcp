@@ -354,6 +354,18 @@ var rateLimitSignals = []string{
 	"credit balance is too low",
 }
 
+// upstreamDownSignals mark a channel whose upstream is unavailable. The CLI has
+// already spent its own retry budget (codex: channelAttempts) before exiting,
+// so the channel cools down and the run moves to the next pool.
+var upstreamDownSignals = []string{
+	"502 bad gateway",
+	"503 service unavailable",
+	"504 gateway timeout",
+	"service temporarily unavailable",
+	"upstream service temporarily unavailable",
+	"upstream_error",
+}
+
 var proxyFailureSignals = []string{
 	"econnrefused",
 	"econnreset",
@@ -381,11 +393,21 @@ func readFailureHaystack(res worker.RunResult, stderrPath string) string {
 }
 
 func isRateLimitFailure(res worker.RunResult, stderrPath string) bool {
+	return hasFailureSignal(res, stderrPath, rateLimitSignals)
+}
+
+// isChannelExhausted reports a failure that no retry on the same channel will
+// fix: rate limiting or an unavailable upstream.
+func isChannelExhausted(res worker.RunResult, stderrPath string) bool {
+	return hasFailureSignal(res, stderrPath, rateLimitSignals) || hasFailureSignal(res, stderrPath, upstreamDownSignals)
+}
+
+func hasFailureSignal(res worker.RunResult, stderrPath string, signals []string) bool {
 	if res.ExitCode == 0 {
 		return false
 	}
 	lower := readFailureHaystack(res, stderrPath)
-	for _, sig := range rateLimitSignals {
+	for _, sig := range signals {
 		if strings.Contains(lower, sig) {
 			return true
 		}
@@ -475,14 +497,14 @@ func (r *channelRunner) Run(ctx context.Context, spec worker.RunSpec, hooks work
 			return res, nil
 		}
 		proxyDrop := ch.RequireProxy != "" && (isProxyFailure(res, spec.StderrPath) || !r.router.proxyReady(ch))
-		rateLimited := isRateLimitFailure(res, spec.StderrPath)
-		if ctx.Err() != nil || (!rateLimited && !proxyDrop) {
+		exhausted := isChannelExhausted(res, spec.StderrPath)
+		if ctx.Err() != nil || (!exhausted && !proxyDrop) {
 			if res.ThreadID != "" {
 				r.router.rememberSticky(res.ThreadID, ch.Name)
 			}
 			return res, runErr
 		}
-		if rateLimited {
+		if exhausted {
 			r.router.markCooldown(r.provName, ch)
 		}
 		if len(tried) >= len(r.provCfg.activeChannels()) {

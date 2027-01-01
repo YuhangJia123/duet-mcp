@@ -210,6 +210,8 @@ func TestChannelEndpointOverridesHomeProvider(t *testing.T) {
 		"-c", `model_providers.duet-channel.name="duet-channel"`,
 		"-c", `model_providers.duet-channel.base_url="https://relay.example/v1"`,
 		"-c", `model_providers.duet-channel.wire_api="responses"`,
+		"-c", `model_providers.duet-channel.request_max_retries=0`,
+		"-c", `model_providers.duet-channel.stream_max_retries=4`,
 		"-c", `model_providers.duet-channel.env_key="OPENAI_API_KEY"`,
 	}
 	if !reflect.DeepEqual(flags, want) {
