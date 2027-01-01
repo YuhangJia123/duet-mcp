@@ -199,3 +199,23 @@ func TestBuildArgsWithoutOSSandbox(t *testing.T) {
 		}
 	}
 }
+
+func TestChannelEndpointOverridesHomeProvider(t *testing.T) {
+	flags := BuildManagedFlags(worker.RunSpec{Env: map[string]string{
+		"OPENAI_BASE_URL": "https://relay.example/v1",
+		"OPENAI_API_KEY":  "k",
+	}}, "")
+	want := []string{
+		"-c", `model_provider="duet-channel"`,
+		"-c", `model_providers.duet-channel.name="duet-channel"`,
+		"-c", `model_providers.duet-channel.base_url="https://relay.example/v1"`,
+		"-c", `model_providers.duet-channel.wire_api="responses"`,
+		"-c", `model_providers.duet-channel.env_key="OPENAI_API_KEY"`,
+	}
+	if !reflect.DeepEqual(flags, want) {
+		t.Fatalf("flags = %q, want %q", flags, want)
+	}
+	if got := BuildManagedFlags(worker.RunSpec{}, ""); len(got) != 0 {
+		t.Fatalf("no channel must leave the home provider alone, got %q", got)
+	}
+}

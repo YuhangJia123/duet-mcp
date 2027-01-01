@@ -66,6 +66,31 @@ func BuildManagedFlags(spec worker.RunSpec, hookBin string) []string {
 	if spec.Effort != "" {
 		flags = append(flags, "-c", "model_reasoning_effort="+strconv.Quote(spec.Effort))
 	}
+	return append(flags, channelProviderFlags(spec.Env)...)
+}
+
+// channelProviderName is the model provider a channel installs for one run.
+const channelProviderName = "duet-channel"
+
+// channelProviderFlags makes a channel's endpoint authoritative. Codex reads
+// OPENAI_BASE_URL only for its built-in provider, so a home config that selects
+// its own provider would silently win; defining and selecting a run-scoped
+// provider keeps the channel (url + OPENAI_API_KEY) the single source of truth.
+func channelProviderFlags(env map[string]string) []string {
+	url := env["OPENAI_BASE_URL"]
+	if url == "" {
+		return nil
+	}
+	prefix := "model_providers." + channelProviderName + "."
+	flags := []string{
+		"-c", "model_provider=" + strconv.Quote(channelProviderName),
+		"-c", prefix + "name=" + strconv.Quote(channelProviderName),
+		"-c", prefix + "base_url=" + strconv.Quote(url),
+		"-c", prefix + "wire_api=" + strconv.Quote("responses"),
+	}
+	if env["OPENAI_API_KEY"] != "" {
+		flags = append(flags, "-c", prefix+"env_key="+strconv.Quote("OPENAI_API_KEY"))
+	}
 	return flags
 }
 

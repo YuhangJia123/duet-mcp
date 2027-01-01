@@ -39,7 +39,7 @@ func runCCSwitchCLI(ctx context.Context, home string, dcfg DuetConfig, args []st
 	case "import":
 		return runCCSwitchImport(ctx, home, dcfg, args[1:], out)
 	default:
-		return fmt.Errorf("usage: duet cc-switch [list [--app claude|codex] [--db PATH] | import <provider> [--app claude|codex] [--db PATH] [--apply]]")
+		return fmt.Errorf("usage: duet cc-switch [list [--app claude|codex] [--db PATH] | import <provider> [--app claude|codex] [--db PATH] [--only NAME,...] [--apply]]")
 	}
 }
 
@@ -160,7 +160,7 @@ func runCCSwitchList(ctx context.Context, args []string, out io.Writer) error {
 
 func runCCSwitchImport(ctx context.Context, home string, dcfg DuetConfig, args []string, out io.Writer) error {
 	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return fmt.Errorf("usage: duet cc-switch import <provider> [--app claude|codex] [--db PATH] [--apply]")
+		return fmt.Errorf("usage: duet cc-switch import <provider> [--app claude|codex] [--db PATH] [--only NAME,...] [--apply]")
 	}
 	provName := args[0]
 	prov, exists := dcfg.Providers[provName]
@@ -169,9 +169,16 @@ func runCCSwitchImport(ctx context.Context, home string, dcfg DuetConfig, args [
 	}
 	appType := prov.Backend
 	var dbPath string
+	var only []string
 	var apply bool
 	for i := 1; i < len(args); i++ {
 		switch args[i] {
+		case "--only":
+			if i+1 >= len(args) {
+				return fmt.Errorf("--only requires cc-switch provider names")
+			}
+			i++
+			only = strings.Split(args[i], ",")
 		case "--app":
 			if i+1 >= len(args) {
 				return fmt.Errorf("--app requires a value")
@@ -193,6 +200,11 @@ func runCCSwitchImport(ctx context.Context, home string, dcfg DuetConfig, args [
 	rows, err := readCCSwitchRows(ctx, dbPath, appType)
 	if err != nil {
 		return err
+	}
+	if only != nil {
+		if rows, err = selectCCSwitchRows(rows, only); err != nil {
+			return err
+		}
 	}
 	channels := buildChannelsFromCCSwitch(provName, prov, rows)
 	if len(channels) == 0 {
@@ -364,7 +376,7 @@ func buildChannelsFromCCSwitch(provName string, prov ProviderConfig, rows []ccSw
 			continue
 		}
 		label := r.Name
-		if label == "" || strings.EqualFold(label, provName) && r.ID != "" && r.ID != "default" {
+		if label == "" {
 			label = r.ID
 		}
 		if r.ID == "claude-official" || r.ID == "codex-official" {
@@ -376,4 +388,25 @@ func buildChannelsFromCCSwitch(provName string, prov ProviderConfig, rows []ccSw
 		out = append(out, ch)
 	}
 	return out
+}
+
+// selectCCSwitchRows keeps the named cc-switch providers in the given order, so
+// channel priority follows the user's list. An unknown name is an error.
+func selectCCSwitchRows(rows []ccSwitchRow, names []string) ([]ccSwitchRow, error) {
+	out := make([]ccSwitchRow, 0, len(names))
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		found := false
+		for _, r := range rows {
+			if r.Name == name {
+				out = append(out, r)
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("cc-switch provider %q not found", name)
+		}
+	}
+	return out, nil
 }
