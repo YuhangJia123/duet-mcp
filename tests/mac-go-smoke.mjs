@@ -27,7 +27,6 @@ for (const key of ['duet']) {
     assert.deepEqual(runTool.inputSchema.required.sort(), ['cwd', 'mode', 'prompt'])
     assert.ok('scope' in runTool.inputSchema.properties, 'missing scope property')
     assert.ok('depends_on' in runTool.inputSchema.properties, 'missing depends_on property')
-    assert.equal(tools.length, 11)
     assert.deepEqual([...tools].sort(), [...enabledTools].sort())
     console.log(key, init.result.serverInfo.version, tools.length, 'OK')
   } finally {

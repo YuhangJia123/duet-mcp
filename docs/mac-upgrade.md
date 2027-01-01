@@ -25,7 +25,7 @@ Mac Intel 机器把上面命令中的 `arm64` 换成 `amd64`。
 1. 将旧二进制、`mcp_config.json` 与 Skill 目录备份至 `~/.local/share/duet-backups/go.*`；
 2. 原子替换 `~/.local/share/duet/duet`；
 3. 重新生成 `antigravity` 与 `codex` Skill（含 `workers.md` / `handoff.md`）；
-4. 将 `~/.gemini/config/mcp_config.json` 中 `duet.enabledTools` 切换为中立的 11 个 `duet_*` 工具；
+4. 将 `~/.gemini/config/mcp_config.json` 中 `duet.enabledTools` 切换为 `contracts/tools.json` 列出的全部 `duet_*` 工具；
 5. 运行 `duet doctor` 与 `tests/mac-go-smoke.mjs` 握手自检（任意一步失败自动回滚）。
 
 升级完成后重新加载反重力即可开始使用 Duet（`2×2` 正交模式、`depends_on` DAG 调度、多 API 池与自动会话回收）。
