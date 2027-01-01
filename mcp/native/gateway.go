@@ -33,7 +33,7 @@ type hierarchy struct {
 	replacements map[string]string
 }
 
-func (a *App) unified() bool { return a.route == "antigravity" || a.route == "codex" }
+func (a *App) unified() bool { return clientRoute(a.route) }
 
 // Assignment is the unified dispatch schema (mode x scope + DAG depends_on).
 type Assignment struct {

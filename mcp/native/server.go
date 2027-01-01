@@ -54,8 +54,14 @@ func (a *App) providerFor(scope, mode string) (string, ProviderConfig, worker.Ba
 	if mode != "" {
 		keys = append(keys, mode)
 	}
-	if a.route != "" && a.route != "child" {
-		keys = append(keys, a.route)
+	// A client route override (e.g. "claude": "codexworker") is the host's
+	// choice for every job in its tree, so it outranks mode and scope keys.
+	root := a
+	for root.route == "child" && root.hierarchy != nil && root.parent != nil {
+		root = root.parent
+	}
+	if root.route != "" && root.route != "child" {
+		keys = append([]string{root.route}, keys...)
 	}
 	name, prov := a.duetCfg.resolveProvider(keys...)
 	if b, ok := a.backends[name]; ok {

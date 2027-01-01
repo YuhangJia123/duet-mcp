@@ -69,7 +69,7 @@ func adapter(home, host string) (hostBridge, error) {
 		path = stop
 		ok = true
 	}
-	if !ok && (host == "antigravity" || host == "codex") {
+	if !ok && clientRoute(host) {
 		return nil, nil
 	}
 	if !filepath.IsAbs(path) {

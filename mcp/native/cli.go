@@ -31,8 +31,11 @@ func homeDir() (string, error) {
 	return filepath.Join(h, ".local", "share", "duet"), e
 }
 
+// clientRoute names the chat hosts that get the unified dispatcher gateway.
+func clientRoute(s string) bool { return s == "antigravity" || s == "codex" || s == "claude" }
+
 func validRoute(s string) bool {
-	return s == "antigravity" || s == "codex" || s == "direct" || s == "review" || s == "audit"
+	return clientRoute(s) || s == "direct" || s == "review" || s == "audit"
 }
 
 func serviceDir(home, route string) string {
@@ -174,7 +177,7 @@ func runService(ctx context.Context, home, route string, dcfg DuetConfig, stdio 
 	a.backends = backends
 	a.backend = defaultBackend
 	a.channels = newChannelRouter(home)
-	unified := route == "antigravity" || route == "codex"
+	unified := clientRoute(route)
 	var runner worker.Runner = readOnlyGuard{priorInjector{defaultBackend}}
 	if unified {
 		a.hierarchy = &hierarchy{}
