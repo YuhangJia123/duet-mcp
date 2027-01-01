@@ -133,6 +133,11 @@ func NewWithHooks(cfg config.Config, runner worker.Runner, hooks LifecycleHooks)
 	m.cond = sync.NewCond(&m.mu)
 
 	m.mu.Lock()
+	if err := m.loadRecords(); err != nil {
+		m.mu.Unlock()
+		stop()
+		return nil, fmt.Errorf("load job table %s: %w", cfg.JobsDir, err)
+	}
 	remove := m.pruneLocked()
 	m.mu.Unlock()
 	m.evictDirs(remove)
@@ -258,6 +263,7 @@ func (m *Manager) Submit(req Request) (Snapshot, error) {
 	m.jobs[id] = j
 	m.order = append(m.order, id)
 	m.queue = append(m.queue, j)
+	m.saveLocked(j)
 	snap := m.snapshotLocked(j)
 	m.cond.Signal()
 	return snap, nil
@@ -311,6 +317,7 @@ func (m *Manager) Release(id, uid string) (Snapshot, error) {
 		return Snapshot{}, fmt.Errorf("job %s is %s, not held", id, j.state)
 	}
 	j.state, j.failure = Succeeded, ""
+	m.saveLocked(j)
 	m.cond.Broadcast()
 	return m.snapshotLocked(j), nil
 }
@@ -335,6 +342,7 @@ func (m *Manager) Cancel(id string, grace time.Duration) (Snapshot, error) {
 	if j.state == Held {
 		j.state = Canceled
 		j.failure = "canceled after hold"
+		m.saveLocked(j)
 		m.cascadeCancelLocked()
 		snap := m.snapshotLocked(j)
 		m.cond.Broadcast()
@@ -352,6 +360,7 @@ func (m *Manager) Cancel(id string, grace time.Duration) (Snapshot, error) {
 		m.removeQueuedLocked(j)
 		j.state = Canceled
 		j.finished = time.Now()
+		m.saveLocked(j)
 		j.complete()
 		m.cascadeCancelLocked()
 		snap := m.snapshotLocked(j)
@@ -423,6 +432,7 @@ func (m *Manager) Shutdown(ctx context.Context) {
 		if !j.terminal() {
 			j.state = Canceled
 			j.finished = now
+			m.saveLocked(j)
 			j.complete()
 		}
 	}
@@ -513,6 +523,7 @@ func (m *Manager) tryStartLocked() (*job, *os.File, bool) {
 				j.state = Failed
 				j.errMsg = err.Error()
 				j.finished = time.Now()
+				m.saveLocked(j)
 				j.complete()
 				m.cascadeCancelLocked()
 				continue
@@ -561,6 +572,7 @@ func (m *Manager) cascadeCancelLocked() {
 			j.state = Canceled
 			j.failure = fmt.Sprintf("upstream %s failed", failedDep)
 			j.finished = time.Now()
+			m.saveLocked(j)
 			j.complete()
 			changed = true
 		}
@@ -582,6 +594,7 @@ func (m *Manager) run(j *job) {
 		j.state = Canceled
 		j.finished = time.Now()
 		j.releaseSlot()
+		m.saveLocked(j)
 		j.complete()
 		m.active--
 		m.cwdActive[j.spec.Cwd]--
@@ -755,6 +768,7 @@ func (m *Manager) finish(j *job, res worker.RunResult, runErr error, ctxErr erro
 	if m.cwdActive[j.spec.Cwd] == 0 {
 		delete(m.cwdActive, j.spec.Cwd)
 	}
+	m.saveLocked(j)
 	if !j.state.Delivered() {
 		m.cascadeCancelLocked()
 	}
