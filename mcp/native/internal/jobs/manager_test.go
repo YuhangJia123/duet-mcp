@@ -17,6 +17,7 @@ type fakeRunner struct {
 	specs   []worker.RunSpec
 	delay   time.Duration
 	fail    bool
+	final   string // final answer text; default "final answer"
 	gate    chan struct{}
 	started chan struct{}
 }
@@ -52,7 +53,11 @@ func (f *fakeRunner) Run(ctx context.Context, spec worker.RunSpec, hooks worker.
 		default:
 		}
 	}
-	if err := os.WriteFile(spec.FinalPath, []byte("final answer"), 0600); err != nil {
+	final := f.final
+	if final == "" {
+		final = "final answer"
+	}
+	if err := os.WriteFile(spec.FinalPath, []byte(final), 0600); err != nil {
 		return worker.RunResult{}, err
 	}
 	if f.fail {
@@ -641,7 +646,7 @@ func TestReadOnlyRunKnowsSharedCwd(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-writer.started
-	shared := &fakeRunner{}
+	shared := &fakeRunner{final: "VERDICT: PASS"}
 	s, err := m.Submit(Request{Runner: shared, Mode: "verify", Prompt: "r", Cwd: cwd, Sandbox: "read-only"})
 	if err != nil {
 		t.Fatal(err)

@@ -23,6 +23,7 @@ import (
 type hierarchy struct {
 	dispatch     sync.Mutex
 	log          notebook
+	ledgers      sync.Map // name -> *notebook, the dispatcher's external memory
 	trees        sync.Map
 	parent       *App
 	owner        jobs.Snapshot
@@ -40,7 +41,8 @@ type Assignment struct {
 	Scope     string   `json:"scope,omitempty" jsonschema:"coordinator (总包: 可分派 leaf + 持久循环回收，主聊天默认) 或 leaf (叶子: 禁转派 + 用完即焚，子任务强制)"`
 	Cwd       string   `json:"cwd" jsonschema:"授权项目绝对目录"`
 	Prompt    string   `json:"prompt"`
-	DependsOn []string `json:"depends_on,omitempty" jsonschema:"前置依赖任务 ID 列表；全部成功后自动解锁，阻塞期间不占 API 槽"`
+	DependsOn []string `json:"depends_on,omitempty" jsonschema:"前置依赖任务 ID 列表；全部成功（过了交付门禁或已被放行）后自动解锁，阻塞期间不占 API 槽"`
+	Hold      bool     `json:"hold,omitempty" jsonschema:"复核关卡：即使交付过了门禁也先挂起（held），派单方复核后 duet_release 放行下游、duet_cancel 否决并级联取消"`
 	ReadOnly  bool     `json:"read_only,omitempty"`
 	Thread    string   `json:"thread_id,omitempty"`
 	Replaces  string   `json:"replaces,omitempty"`
@@ -70,7 +72,11 @@ func gateway(a *App) *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{Name: "duet_result", Description: "读取交付原文"}, a.Result)
 	mcp.AddTool(s, &mcp.Tool{Name: "duet_status", Description: "查询单个任务状态"}, a.Status)
 	mcp.AddTool(s, &mcp.Tool{Name: "duet_output", Description: "按页取证（final/events/stderr）"}, a.Output)
-	mcp.AddTool(s, &mcp.Tool{Name: "duet_cancel", Description: "取消任务并级联取消依赖它的下游"}, a.Cancel)
+	mcp.AddTool(s, &mcp.Tool{Name: "duet_cancel", Description: "取消任务（含否决挂起任务）并级联取消依赖它的下游"}, a.Cancel)
+	mcp.AddTool(s, &mcp.Tool{Name: "duet_release", Description: "复核通过后放行挂起（held）任务，下游随即启动"}, a.Release)
+	if a.route != "child" {
+		mcp.AddTool(s, &mcp.Tool{Name: "duet_ledger", Description: "派单方账本（外部记忆）：summary 看每条线最新一行与待入账任务；put/resolve 按线路 key 记结论与待办并结清 jobs；history 翻全量。上下文压缩后先读 summary"}, a.ledgerTool)
+	}
 	mcp.AddTool(s, &mcp.Tool{Name: "duet_time", Description: "按 UID 追加运行秒数"}, a.Time)
 	if a.unified() {
 		mcp.AddTool(s, &mcp.Tool{Name: "duet_handoff", Description: "确认故障后按宿主交接"}, a.Handoff)
@@ -125,6 +131,7 @@ func (a *App) assign(ctx context.Context, r *mcp.CallToolRequest, q Assignment) 
 		Cwd:          cwd,
 		Prompt:       q.Prompt,
 		DependsOn:    q.DependsOn,
+		Hold:         q.Hold,
 		ThreadID:     q.Thread,
 		TimeoutSec:   q.Timeout,
 		GPUIds:       q.GPU,

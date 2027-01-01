@@ -132,6 +132,7 @@ func newServer(app *App) *mcp.Server {
 	}, app.List)
 
 	mcp.AddTool(server, &mcp.Tool{Name: "duet_time", Description: "Extend a running task by add_sec"}, app.Time)
+	mcp.AddTool(server, &mcp.Tool{Name: "duet_release", Description: "Release a held job after review so its downstream starts"}, app.Release)
 	mcp.AddTool(server, &mcp.Tool{Name: "duet_watch", Description: "Check job identities and remaining time"}, app.Watch)
 	mcp.AddTool(server, &mcp.Tool{Name: "duet_summary", Description: "Read status and final report"}, app.Summary)
 	mcp.AddTool(server, &mcp.Tool{Name: "duet_steer", Description: "Queue a correction for the next worker hook"}, app.Steer)

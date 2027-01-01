@@ -54,6 +54,22 @@ type SteerInput struct {
 	Message string `json:"message"`
 }
 
+// Release accepts a held job's delivery. A held job ended cleanly but its report
+// did not pass the gate (PARTIAL, NEED_APPROVAL, non-PASS verdict) or it was
+// dispatched with hold; only the dispatcher's review lets downstream start.
+func (a *App) Release(_ context.Context, _ *mcp.CallToolRequest, k Key) (*mcp.CallToolResult, any, error) {
+	if a.route == "child" {
+		if _, err := a.budget(); err != nil {
+			return ToolError(err)
+		}
+	}
+	snap, err := a.mgr.Release(k.Job, k.UID)
+	if err != nil {
+		return ToolError(err)
+	}
+	return Text(statusLine(snap))
+}
+
 func (a *App) Time(_ context.Context, _ *mcp.CallToolRequest, i TimeInput) (*mcp.CallToolResult, any, error) {
 	if a.route == "audit" {
 		return ToolError(fmt.Errorf("nested audit cannot be extended"))
@@ -118,7 +134,7 @@ func receiptFlags(s jobs.Snapshot) string {
 			}
 		}
 	}
-	if s.State != jobs.Succeeded {
+	if !s.State.Delivered() {
 		return flags
 	}
 	b, _ := os.ReadFile(s.Paths.Final)
@@ -173,55 +189,29 @@ func receiptStatus(s jobs.Snapshot) string {
 	}
 	b, err := os.ReadFile(s.Paths.Final)
 	if err != nil {
-		if s.Mode == "verify" && s.State == jobs.Succeeded {
+		if s.Mode == "verify" && s.State.Delivered() {
 			return " verdict=MISSING_VERDICT"
 		}
 		return ""
 	}
-	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-	if s.Mode == "verify" {
-		for i := len(lines) - 1; i >= 0; i-- {
-			line := strings.Trim(strings.TrimSpace(lines[i]), "*` ")
-			if line == "" {
-				continue
-			}
-			switch line {
-			case "VERDICT: PASS":
-				return " verdict=PASS"
-			case "VERDICT: FAIL":
-				return " verdict=FAIL"
-			case "VERDICT: INCOMPLETE":
-				return " verdict=INCOMPLETE"
-			}
-			break
+	r := jobs.ParseReport(s.Mode, string(b))
+	switch s.Mode {
+	case "verify":
+		if r.Verdict != "" {
+			return " verdict=" + r.Verdict
 		}
-		if s.State == jobs.Succeeded {
+		if s.State.Delivered() {
 			return " verdict=MISSING_VERDICT"
 		}
-		return ""
-	}
-	if s.Mode == "build" {
-		var out strings.Builder
-		firstChecked := false
-		for _, raw := range lines {
-			line := strings.Trim(strings.TrimSpace(raw), "*` ")
-			if line == "" {
-				continue
-			}
-			if !firstChecked {
-				firstChecked = true
-				if strings.HasPrefix(line, "STATUS: PARTIAL") {
-					out.WriteString(" status=PARTIAL")
-				} else if strings.HasPrefix(line, "STATUS: FAILED") {
-					out.WriteString(" status=FAILED")
-				}
-			}
-			if strings.HasPrefix(line, "STATUS: NEED_APPROVAL") {
-				out.WriteString(" approval=NEED_APPROVAL")
-				break
-			}
+	case "build":
+		var out string
+		if r.Status != "" {
+			out += " status=" + r.Status
 		}
-		return out.String()
+		if r.Approval != "" {
+			out += " approval=" + r.Approval
+		}
+		return out
 	}
 	return ""
 }

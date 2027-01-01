@@ -81,6 +81,7 @@ type RunIn struct {
 	Prompt       string                 `json:"prompt" jsonschema:"task prompt (required)"`
 	Cwd          string                 `json:"cwd,omitempty" jsonschema:"working directory (default: server cwd or root)"`
 	DependsOn    []string               `json:"depends_on,omitempty" jsonschema:"upstream job IDs that must succeed before start"`
+	Hold         bool                   `json:"hold,omitempty" jsonschema:"end held for dispatcher review even when the report passes; downstream waits for duet_release"`
 	ThreadID     string                 `json:"thread_id,omitempty" jsonschema:"resume this session thread id"`
 	Model        string                 `json:"model,omitempty" jsonschema:"model override"`
 	Sandbox      string                 `json:"sandbox,omitempty" jsonschema:"read-only, workspace-write (default) or danger-full-access (env-gated)"`
@@ -269,6 +270,7 @@ func (a *App) Run(ctx context.Context, req *mcp.CallToolRequest, in RunIn) (*mcp
 		Mode:             in.mode,
 		Scope:            in.scope,
 		DependsOn:        in.DependsOn,
+		Hold:             in.Hold,
 		GPU:              in.GPUIds,
 		Prompt:           in.Prompt,
 		Effort:           in.Effort,
@@ -456,7 +458,7 @@ func (a *App) Cancel(ctx context.Context, req *mcp.CallToolRequest, in CancelIn)
 // ListIn lists recent jobs.
 type ListIn struct {
 	Limit int    `json:"limit,omitempty" jsonschema:"max jobs to return (default 20, max 200)"`
-	State string `json:"state,omitempty" jsonschema:"filter: queued, running, succeeded, failed, timed_out or canceled"`
+	State string `json:"state,omitempty" jsonschema:"filter: queued, running, succeeded, held, failed, timed_out or canceled"`
 }
 
 // List prints one line per job, newest first.
@@ -571,6 +573,8 @@ func resultHeader(s jobs.Snapshot, offset int) string {
 		parts = append(parts, "timed_out")
 	case jobs.Canceled:
 		parts = append(parts, "canceled")
+	case jobs.Held:
+		parts = append(parts, "held", fmt.Sprintf("exit=%d", s.ExitCode), strings.Replace(s.Failure, "held: ", "hold=", 1))
 	default:
 		parts = append(parts, string(s.State))
 	}
@@ -610,8 +614,11 @@ func statusLine(s jobs.Snapshot) string {
 	if s.State == jobs.Queued && len(s.DependsOn) > 0 {
 		parts = append(parts, "after="+strings.Join(s.DependsOn, ","))
 	}
-	if s.State == jobs.Succeeded || s.State == jobs.Failed {
+	if s.State == jobs.Succeeded || s.State == jobs.Held || s.State == jobs.Failed {
 		parts = append(parts, fmt.Sprintf("exit=%d", s.ExitCode))
+	}
+	if s.State == jobs.Held {
+		parts = append(parts, strings.Replace(s.Failure, "held: ", "hold=", 1)+" (duet_release 放行 / duet_cancel 否决)")
 	}
 
 	if s.ThreadID != "" {

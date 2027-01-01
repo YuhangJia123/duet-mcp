@@ -163,7 +163,7 @@ func TestListTools(t *testing.T) {
 	for _, tool := range res.Tools {
 		names = append(names, tool.Name)
 	}
-	want := []string{"duet_cancel", "duet_list", "duet_output", "duet_result", "duet_run", "duet_status", "duet_steer", "duet_summary", "duet_time", "duet_watch"}
+	want := []string{"duet_cancel", "duet_list", "duet_output", "duet_release", "duet_result", "duet_run", "duet_status", "duet_steer", "duet_summary", "duet_time", "duet_watch"}
 	sort.Strings(names)
 	if strings.Join(names, ",") != strings.Join(want, ",") {
 		t.Fatalf("want %v, got %v", want, names)

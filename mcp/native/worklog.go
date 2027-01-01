@@ -19,6 +19,8 @@ type note struct {
 	Seq             int
 	Key, Kind, Text string
 	Closed          bool
+	Jobs            string `json:",omitempty"` // comma-joined job UIDs this entry accounts for (ledger)
+	At              int64  `json:",omitempty"` // unix seconds the entry was written
 }
 type notebook struct {
 	mu      sync.Mutex
@@ -40,6 +42,7 @@ type logQuery struct {
 	Kind   string `json:"kind,omitempty"`
 	Text   string `json:"text,omitempty"`
 	Since  int    `json:"since,omitempty"`
+	jobs   string // resolved UIDs, set by the ledger
 }
 
 var noteKey = regexp.MustCompile(`^[\pL\pN_.-]{1,48}$`)
@@ -51,7 +54,7 @@ func (n *notebook) put(path string, q logQuery) (*mcp.CallToolResult, any, error
 	if !noteKey.MatchString(q.Key) || body == "" || utf8.RuneCountInString(body) > 2400 {
 		return ToolError(fmt.Errorf("invalid key or text"))
 	}
-	x := note{Key: q.Key, Kind: q.Kind, Text: body, Closed: q.Action == "resolve"}
+	x := note{Key: q.Key, Kind: q.Kind, Text: body, Closed: q.Action == "resolve", Jobs: q.jobs}
 	for i := len(n.entries) - 1; i >= 0; i-- {
 		old := n.entries[i]
 		if old.Key != x.Key {
@@ -60,7 +63,7 @@ func (n *notebook) put(path string, q logQuery) (*mcp.CallToolResult, any, error
 		if x.Closed || x.Kind == "" {
 			x.Kind = old.Kind
 		}
-		x.Seq = old.Seq
+		x.Seq, x.At = old.Seq, old.At
 		if x == old {
 			return Text(fmt.Sprintf("recorded #%d", old.Seq))
 		}
@@ -74,7 +77,7 @@ func (n *notebook) put(path string, q logQuery) (*mcp.CallToolResult, any, error
 	default:
 		return ToolError(fmt.Errorf("missing or invalid kind"))
 	}
-	x.Seq = len(n.entries) + 1
+	x.Seq, x.At = len(n.entries)+1, time.Now().Unix()
 	flags := os.O_WRONLY | os.O_APPEND
 	if n.file == nil {
 		flags |= os.O_CREATE | os.O_EXCL

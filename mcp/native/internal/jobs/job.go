@@ -23,6 +23,7 @@ type job struct {
 	acquireSlot func() (*os.File, error)
 	runner      worker.Runner
 	dependsOn   []string
+	hold        bool
 	id, uid     string
 	timer     *time.Timer
 	sent      int

@@ -27,6 +27,7 @@ type Request struct {
 	Mode             string                   // "build" | "verify" | "scout"
 	Scope            string                   // "coordinator" | "leaf"
 	DependsOn        []string                 // upstream job IDs that must succeed before start
+	Hold             bool                     // end in Held even when the report passes, for a dispatcher review
 	GPU              []int
 	Prompt           string
 	Cwd              string
@@ -244,6 +245,7 @@ func (m *Manager) Submit(req Request) (Snapshot, error) {
 		acquireSlot: req.AcquireSlot,
 		runner:      req.Runner,
 		dependsOn:   deps,
+		hold:        req.Hold,
 		id:          id, uid: fmt.Sprintf("%x", [16]byte(randomUID())),
 		state: Queued, threadID: req.ThreadID,
 		spec:     spec,
@@ -296,7 +298,25 @@ func (m *Manager) Wait(ctx context.Context, id string, d time.Duration) (Snapsho
 	return m.Snapshot(id)
 }
 
-// Cancel stops a queued or running job. Queued jobs stop immediately; running
+// Release lets a Held job's downstream start: the dispatcher reviewed the
+// delivery and accepts it. uid guards against a recycled job id.
+func (m *Manager) Release(id, uid string) (Snapshot, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	j, ok := m.jobs[id]
+	if !ok || j.uid != uid {
+		return Snapshot{}, fmt.Errorf("no job %s with uid %s", id, uid)
+	}
+	if j.state != Held {
+		return Snapshot{}, fmt.Errorf("job %s is %s, not held", id, j.state)
+	}
+	j.state, j.failure = Succeeded, ""
+	m.cond.Broadcast()
+	return m.snapshotLocked(j), nil
+}
+
+// Cancel stops a queued or running job, or rejects a Held one (cascading to
+// its downstream). Queued jobs stop immediately; running
 // jobs get SIGTERM, then SIGKILL after grace.
 func (m *Manager) Cancel(id string, grace time.Duration) (Snapshot, error) {
 	if grace <= 0 {
@@ -311,6 +331,16 @@ func (m *Manager) Cancel(id string, grace time.Duration) (Snapshot, error) {
 	if !ok {
 		m.mu.Unlock()
 		return Snapshot{}, fmt.Errorf("no job %s", id)
+	}
+	if j.state == Held {
+		j.state = Canceled
+		j.failure = "canceled after hold"
+		m.cascadeCancelLocked()
+		snap := m.snapshotLocked(j)
+		m.cond.Broadcast()
+		m.mu.Unlock()
+		m.prune()
+		return snap, nil
 	}
 	if j.terminal() {
 		snap := m.snapshotLocked(j)
@@ -709,6 +739,12 @@ func (m *Manager) finish(j *job, res worker.RunResult, runErr error, ctxErr erro
 		}
 	default:
 		j.state = Succeeded
+		final, _ := os.ReadFile(j.paths.Final)
+		if reason := ParseReport(j.spec.Mode, string(final)).HoldReason(j.spec.Mode); reason != "" {
+			j.state, j.failure = Held, "held: "+reason
+		} else if j.hold {
+			j.state, j.failure = Held, "held: review"
+		}
 	}
 
 	j.finished = time.Now()
@@ -719,7 +755,7 @@ func (m *Manager) finish(j *job, res worker.RunResult, runErr error, ctxErr erro
 	if m.cwdActive[j.spec.Cwd] == 0 {
 		delete(m.cwdActive, j.spec.Cwd)
 	}
-	if j.state != Succeeded {
+	if !j.state.Delivered() {
 		m.cascadeCancelLocked()
 	}
 	m.cond.Broadcast()
@@ -829,7 +865,7 @@ func (m *Manager) pruneLocked() []Evicted {
 			Dir: filepath.Join(m.cfg.JobsDir, it.id),
 		}
 		j, exists := m.jobs[it.id]
-		if exists && !j.terminal() {
+		if exists && (!j.terminal() || j.state == Held) {
 			continue
 		}
 		if exists {

@@ -47,13 +47,14 @@ build 与 verify 的交付必须含【红线核查】：#1 到 #8 各占一行�
 leaf 尺度：1 件事、1～2 个源码文件（测试另算）、1 条验收命令；方案必须已定，方案未定先由派单方定或先派 scout，不让 build 边想方案边写。
 
 派单逻辑（两层相同，目标是最大并行）：
-1. 切好后一次派出整张 DAG：每张单子用 depends_on 标明真依赖，引擎在前置成功的那一刻自动启动下游（等待不占 API 槽，上游失败级联取消），不一波一波手动派。
+1. 切好后一次派出整张 DAG：每张单子用 depends_on 标明真依赖，引擎在前置成功的那一刻自动启动下游（等待不占 API 槽，上游失败级联取消），不一波一波手动派。「成功」只认过了交付门禁的交付：build 首行 STATUS: PARTIAL/FAILED、任一行 STATUS: NEED_APPROVAL，或 verify 结论不是 VERDICT: PASS，引擎都把它停在 held（挂起），下游继续排队，不启动也不级联取消。
 2. 串行只留给真依赖：只有要用前一张的结果或接口才连 depends_on；锁共享接口的串行头尽量短，冻结后立即铺开。没有依赖的单子不连，引擎会同时跑。
 3. 交付接力：下游写 context_from=[{job,uid}]，被引用的单子未结束时也必须同时写进 depends_on；引擎在下游启动时注入其交付原文，派单方不转述。scout 做了一半被停也要接力，不让下一单从零重读。verify 一律冷启动，不接收前序交付。
-4. 决策点切开：需要派单方当场拍板的节点（看了 scout 结果才能定接口、需要用户审批）无法事先派出，DAG 切在这里：先一次派到决策点，决策后再一次派出后半张。
+4. 决策点就是挂起点：需要派单方复核的节点派单时加 hold=true，交付过了门禁也先挂起；连同下游一次派出，不在这里切断 DAG。挂起后派单方核对交付（施工单逐项做到没有、是否先验收后提交），通过则 duet_release 放行下游，否决则 duet_cancel 级联取消并另派续做单（context_from 接力）。只有下游的内容本身要等决策才能写（看了 scout 才能定接口、需要用户审批）时才切开 DAG：先派到决策点，决策后再派后半张。
 5. 同仓库并行写：build 用 writes 声明要改的路径，写集不重叠的在同一 cwd 同时跑，重叠的自动排队，不填 writes 则独占整个 cwd。测试放到最后：并行 build 只跑不触及他人 writes 的自测；凡会用到别人正在改的代码的测试，一律推迟到合流节点（所有写任务结束后）统一跑，合流节点必须跑完全部被推迟的测试与分层实测，失败再派单修。不为测试而串行或拆 worktree。
 6. effort 按角色由 duet.json 的 effort 表给默认（scout medium、leaf build low、总包 medium、verify high），单张派单可用 effort 覆盖：只在改核心算法或不变量时调高，派单越清楚越可以调低。
 7. 只读靠 git 与权限、不靠沙箱（沙箱可在 duet.json 按 provider 关闭）：scout、verify 与只读任务由引擎在开工前后各拍一次 git 工作区快照比对，改动项目文件即标 readonly=VIOLATED 并列出文件，该 verify 结论作废须重派；修改期间派审计看现场是允许的，此时改动来源无法区分，标 readonly=UNCHECKED；项目须是 git 仓库（非仓库先 git init）。断线先核对任务列表、UID 与现场，严禁盲目重派。
+8. 滚动整理与账本：各条线互不等待，哪条线到了挂起点或结束就只整理哪条线；主聊天用 duet_ledger（总包用 work_log）维护外部记忆，每条线一个 key，交回当场 put 结论与下一步并在 jobs 里结清对应任务，summary 的「待入账」列出所有未结清的结束或挂起任务，不靠对话记忆追踪。里程碑（合流、新需求）时读 summary 做全量整理并重排后续 DAG；上下文压缩后先读 summary 再继续。读交付先看 duet_summary 标牌与关键段落，不整份拉交付原文进上下文。
 
 补丁熔断（防打地鼠）：同一目标的 verify 连续 2 轮 FAIL 且每轮都是新反例时，派出这张单子的上一级（leaf 由其总包，总包由主聊天）必须先停派修补单，做一次架构复盘再决定：①这几轮反例是不是同一类问题；②门控或校验是不是在列举「哪些情况不行」的黑名单；③改成白名单或完整来源契约（只认正确流程产出的输入，其余一律走保守路径），能否让整类反例在架构上不成立；④补丁与防御代码净增是否在逐轮上涨。结论二选一并写进 work_log 或计划：确属零散缺陷，写明理由后继续修；判定为架构问题，按 3.2.1 重新定契约，先派 scout 摸清现有门控与调用方再重新切单，旧补丁按删一半原则清掉，不在其上继续叠；需要改共享接口的总包以 STATUS: NEED_APPROVAL 交回主聊天。
 
@@ -109,7 +110,7 @@ leaf 尺度：1 件事、1～2 个源码文件（测试另算）、1 条验收�
 ## 工具接入
 
 通过宿主的 MCP 调用方式使用 duet 服务的 duet_run / duet_watch / duet_summary 等工具（安装时按宿主实际工具名适配本段：如 Antigravity 经 call_mcp_tool 调用，Codex 直接调用）。监听用宿主的非守护后台命令能力（如 Antigravity 的 run_command、Codex 的 exec_command），保留任务号或命令会话。只有确认服务故障且宿主授权后，才可临时使用宿主内置子代理（如 invoke_subagent，或 duet_ 开头的内置子代理）。
-派单参数：mode（build | verify | scout）、绝对 cwd、prompt（build 写施工单）、可选 scope（build / verify 默认 coordinator，明确小活传 leaf 自动退化 1 层；scout 固定 leaf）、可选 depends_on、可选 context_from（仅 build：前序任务的 [{job,uid}]，UID 取自派单回执、duet_watch 或 duet_list；任务编号会回收重用，所以必须带 uid；须同 cwd；未结束的前序必须同时写进 depends_on，引擎在本单启动时注入其交付）、可选 writes（仅 build：本单会改的文件或目录，写集不重叠的 build 可在同一目录并行，越界会标 writes=VIOLATED；不填则独占整个 cwd）、可选 effort（low | medium | high | xhigh | max，覆盖 duet.json 的角色默认，只在改核心算法或不变量时调高）。整张 DAG 一次派出：先派无前置的节点，再依次派下游并引用回执里的 job 与 uid。默认用 CPU，仅在已配置 GPU 且用户明确授权时传 gpu_ids。timeout_sec：coordinator 默认 1800（用户明确不限时传 0），leaf 默认 300。
+派单参数：mode（build | verify | scout）、绝对 cwd、prompt（build 写施工单）、可选 scope（build / verify 默认 coordinator，明确小活传 leaf 自动退化 1 层；scout 固定 leaf）、可选 depends_on（上游过了交付门禁或被 duet_release 放行才解锁）、可选 hold（true=复核关卡，交付后先挂起等 duet_release / duet_cancel）、可选 context_from（仅 build：前序任务的 [{job,uid}]，UID 取自派单回执、duet_watch 或 duet_list；任务编号会回收重用，所以必须带 uid；须同 cwd；未结束的前序必须同时写进 depends_on，引擎在本单启动时注入其交付）、可选 writes（仅 build：本单会改的文件或目录，写集不重叠的 build 可在同一目录并行，越界会标 writes=VIOLATED；不填则独占整个 cwd）、可选 effort（low | medium | high | xhigh | max，覆盖 duet.json 的角色默认，只在改核心算法或不变量时调高）。整张 DAG 一次派出：先派无前置的节点，再依次派下游并引用回执里的 job 与 uid。默认用 CPU，仅在已配置 GPU 且用户明确授权时传 gpu_ids。timeout_sec：coordinator 默认 1800（用户明确不限时传 0），leaf 默认 300。
 每个票据用 ~/.local/bin/duet listen TICKET 监听。3 分钟早检（强制）：任务运行满 3 分钟仍未结束时，首次 listen 会提前返回一次 EARLY_CHECK，主聊天必须当场核对是否正常运行（状态、elapsed、usage 与 events 是否在增长，必要时 duet_summary(section="all") 查改动与报错）：正常就对同一票据再 listen 一次（不再早检，等到结束）；异常（报错、无进展、改了施工单外的文件）就 duet_steer 纠正，或 duet_cancel 后改施工单或先派 scout。正常监听不轮询，监听不可用时每 300 秒最多查一次，用户询问时立即查 duet_watch(jobs=[短号],wait_sec=0)。
 重连先用 duet_list 和 duet_watch 核对 UID、依赖和目录。补充要求用 duet_steer(job,uid,message) 并核实 steer_hook；加时用 duet_time(job,uid,add_sec)；立即停止（同时级联取消下游）用 duet_cancel。
 收结果先看 duet_summary 的门禁标牌（verdict=、status=、approval=、redlines=、proof=、map=、readonly=、writes=；proof=MISSING 表示 build leaf 缺【验证】或【防御净增】，writes=VIOLATED 表示改动超出本单 writes；readonly=VIOLATED 表示只读任务改动了项目文件（git 前后快照判定，不依赖沙箱），该 verify 结论作废须重派；UNCHECKED 表示同目录有 build 同时在跑、或无 git / 非 git 仓库，未能校验），按需用 section="tree" 查任务树、section="work" 查增量工作日志、section="all" 展开证据；缺口再取 duet_result 或 duet_output。coordinator 断线后续接原会话用 thread_id，新会话接替失败任务用 replaces。仅确认服务故障且获授权后按故障交接流程启用 duet_handoff。

@@ -95,7 +95,7 @@ func TestModeTree(t *testing.T) {
 			}
 			defer cs.Close()
 			ts, e := cs.ListTools(ctx, nil)
-			if e != nil || len(ts.Tools) != 11 {
+			if e != nil || len(ts.Tools) != 12 {
 				t.Fatal(ts, e)
 			}
 			v, _ := a.trees.Load(s.UID)
@@ -248,7 +248,8 @@ func TestDirectLeafDispatchCollapsesToOneLevel(t *testing.T) {
 		t.Fatalf("missing scope=leaf in response: %q", txt)
 	}
 	s, ok := mgr.Wait(ctx, "verify-1", 5*time.Second)
-	if !ok || s.State != jobs.Succeeded {
+	// The fake worker's answer carries no verdict, so the gate holds it.
+	if !ok || s.State != jobs.Held {
 		t.Fatalf("leaf failed: %+v", s)
 	}
 	if _, hasTree := a.trees.Load(s.UID); hasTree {
