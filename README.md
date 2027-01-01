@@ -6,7 +6,7 @@
 
 [![Go](https://img.shields.io/badge/Go-1.25%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](mcp/native/go.mod)
 [![Backends](https://img.shields.io/badge/Backends-Codex%20%7C%20Claude%20Code-6E56CF?style=flat-square)](docs/worker-config.md)
-[![Clients](https://img.shields.io/badge/Clients-Antigravity%20%7C%20Codex-111827?style=flat-square)](#-一句话安装直接发给-ai)
+[![Clients](https://img.shields.io/badge/Clients-Antigravity%20%7C%20Codex%20%7C%20Claude%20Code-111827?style=flat-square)](#-一句话安装直接发给-ai)
 [![License](https://img.shields.io/badge/License-MIT-22C55E?style=flat-square)](mcp/native/LICENSE)
 
 [一句话安装（发给 AI）](#-一句话安装直接发给-ai) · [怎么使用](#-怎么使用) · [配置与多 API 池](#-配置-worker多-api-池与环境duetjson) · [四层架构](#-四层架构) · [进阶文档](#-进阶文档)
@@ -36,6 +36,16 @@ Duet 只维护一份基于 MCP 的 Skill，Codex 与 Antigravity 共用；宿主
 ```text
 请帮我为 Codex 安装 Duet MCP（https://github.com/YuhangJia123/duet-mcp）：先按上面同样的只读检查与确认流程运行仓库的 install.sh 装好 duet 程序和 ~/.local/share/duet/duet.json，再按仓库 docs/worker-config.md 第 2 节用 duet skill 生成 ~/.codex/skills/duet/SKILL.md（把「工具接入」一节按 Codex 的实际工具名适配）、复制 references，并在 ~/.codex/config.toml 添加 mcp_servers.duet（args = ["serve", "codex"]），最后运行 duet doctor 并让 Codex 调一次 duet_list 验收。
 ```
+
+### 安装到 Claude Code
+
+先按上面任一方式装好 `~/.local/share/duet/duet.json`，再运行：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/YuhangJia123/duet-mcp/main/install.sh | sh -s claude
+```
+
+它把 Skill 装到 `~/.claude/skills/duet`（工具接入段已按 Claude Code 适配），并在用户级注册 MCP `duet serve claude`。Claude 派出的任务用哪个 worker，由 `duet.json` 的 `overrides` 里以 `claude` 为键的一项决定（优先于按模式的覆盖），例如 `"claude": "codexworker"`。
 
 <details>
 <summary><b>如果你想自己手动在终端安装（展开查看命令）</b></summary>

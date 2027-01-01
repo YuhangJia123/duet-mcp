@@ -38,9 +38,52 @@ backup_path() {
   fi
 }
 
+# install_binary REPO BACKUP_DIR: build the MCP and swap it in atomically.
+install_binary() {
+  repo="$1"
+  duet_home="$HOME/.local/share/duet"
+  bin_dir="$HOME/.local/bin"
+  command -v go >/dev/null 2>&1 || { echo "Error: Go 1.25+ is required (https://go.dev/dl/)." >&2; exit 1; }
+  backup_path "$duet_home/duet" "$2" "duet"
+  mkdir -p "$duet_home" "$bin_dir"
+  chmod 700 "$duet_home"
+  stage_bin=$(mktemp "$duet_home/duet.stage.XXXXXXXX")
+  (cd "$repo/mcp/native" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=duet" -o "$stage_bin" .)
+  chmod 700 "$stage_bin"
+  mv -f "$stage_bin" "$duet_home/duet"
+  ln -sf "$duet_home/duet" "$bin_dir/duet"
+}
+
+# install_claude REPO: Claude Code as a dispatcher client (duet serve claude).
+# It shares ~/.local/share/duet/duet.json; an override keyed "claude" picks the
+# worker provider for every job Claude dispatches.
+install_claude() {
+  repo="$1"
+  command -v claude >/dev/null 2>&1 || { echo "Error: Claude Code CLI 'claude' not found in PATH." >&2; exit 1; }
+  [ -f "$HOME/.local/share/duet/duet.json" ] || { echo "Error: configure ~/.local/share/duet/duet.json first (run install.sh antigravity or see docs/worker-config.md)." >&2; exit 1; }
+  skill_dir="$HOME/.claude/skills/duet"
+  backup_dir="$HOME/.local/share/duet-backups/install-claude-$(date +%Y%m%d-%H%M%S)"
+  backup_path "$skill_dir" "$backup_dir" "skill"
+  install_binary "$repo" "$backup_dir"
+  mkdir -p "$skill_dir/references"
+  "$HOME/.local/share/duet/duet" skill claude > "$skill_dir/SKILL.md"
+  cp "$repo/skill/go/workers.md" "$skill_dir/references/workers.md"
+  cp "$repo/skill/go/handoff.md" "$skill_dir/references/handoff.md"
+  claude mcp remove --scope user duet >/dev/null 2>&1 || true
+  claude mcp add --scope user duet -- "$HOME/.local/share/duet/duet" serve claude
+  "$HOME/.local/bin/duet" doctor
+  echo ""
+  echo "Duet installed for Claude Code."
+  echo "  Skill  : $skill_dir/SKILL.md"
+  echo "  MCP    : user scope 'duet' -> duet serve claude"
+  if [ -d "$backup_dir" ]; then
+    echo "  Backup : $backup_dir"
+  fi
+  echo "Workers: add \"claude\": \"<provider>\" under overrides in duet.json to choose them; start a new Claude Code session to load duet."
+}
+
 install_antigravity() {
   repo="$1"
-  command -v go >/dev/null 2>&1 || { echo "Error: Go 1.25+ is required (https://go.dev/dl/)." >&2; exit 1; }
   command -v python3 >/dev/null 2>&1 || { echo "Error: python3 is required to merge mcp_config.json safely." >&2; exit 1; }
 
   codex_bin=$(command -v codex 2>/dev/null || true)
@@ -60,18 +103,11 @@ install_antigravity() {
   stamp=$(date +%Y%m%d-%H%M%S)
   backup_dir="$HOME/.local/share/duet-backups/install-$stamp"
 
-  backup_path "$duet_home/duet" "$backup_dir" "duet"
   backup_path "$mcp_cfg" "$backup_dir" "mcp_config.json"
   backup_path "$skill_dir" "$backup_dir" "skill"
 
-  mkdir -p "$duet_home" "$bin_dir" "$skill_dir/references" "$HOME/.gemini/config"
-  chmod 700 "$duet_home"
-
-  stage_bin=$(mktemp "$duet_home/duet.stage.XXXXXXXX")
-  (cd "$repo/mcp/native" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=duet" -o "$stage_bin" .)
-  chmod 700 "$stage_bin"
-  mv -f "$stage_bin" "$duet_home/duet"
-  ln -sf "$duet_home/duet" "$bin_dir/duet"
+  install_binary "$repo" "$backup_dir"
+  mkdir -p "$skill_dir/references" "$HOME/.gemini/config"
 
   "$duet_home/duet" skill > "$skill_dir/SKILL.md"
   cp "$repo/skill/go/workers.md" "$skill_dir/references/workers.md"
@@ -171,8 +207,12 @@ case "$MODE" in
     repo=$(find_repo)
     install_antigravity "$repo"
     ;;
+  claude)
+    repo=$(find_repo)
+    install_claude "$repo"
+    ;;
   *)
-    echo "Usage: install.sh [antigravity]  (Codex: ask your AI to follow docs/worker-config.md)" >&2
+    echo "Usage: install.sh [antigravity|claude]  (Codex: ask your AI to follow docs/worker-config.md)" >&2
     exit 1
     ;;
 esac

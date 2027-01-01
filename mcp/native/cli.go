@@ -44,7 +44,10 @@ func serviceDir(home, route string) string {
 
 func duet(args []string) error {
 	if args[0] == "skill" && len(args) == 1 {
-		return renderSkill(os.Stdout)
+		return renderSkill(os.Stdout, "")
+	}
+	if args[0] == "skill" && len(args) == 2 && clientRoute(args[1]) {
+		return renderSkill(os.Stdout, args[1])
 	}
 	if args[0] == "child" && len(args) == 2 {
 		return session.Child(args[1])
@@ -141,7 +144,7 @@ func duet(args []string) error {
 	case "workspace", "scratch", "research":
 		return modules.Run(args, home)
 	}
-	return fmt.Errorf("usage: duet doctor | skill | serve direct|review | listen TICKET | retention [route] [--apply] | workspace | research envs | scratch | handoff | cc-switch [list|import]")
+	return fmt.Errorf("usage: duet doctor | skill [claude] | serve direct|review | listen TICKET | retention [route] [--apply] | workspace | research envs | scratch | handoff | cc-switch [list|import]")
 }
 
 func runService(ctx context.Context, home, route string, dcfg DuetConfig, stdio bool) error {

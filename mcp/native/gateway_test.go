@@ -18,8 +18,18 @@ import (
 
 func TestSharedSkill(t *testing.T) {
 	var b strings.Builder
-	if e := renderSkill(&b); e != nil {
+	if e := renderSkill(&b, ""); e != nil {
 		t.Fatal(e)
+	}
+	var c strings.Builder
+	if e := renderSkill(&c, "claude"); e != nil {
+		t.Fatal(e)
+	}
+	// Only the tool-access paragraph differs by host.
+	generic, claude := b.String(), c.String()
+	if !strings.Contains(claude, "mcp__duet__duet_run") || strings.Contains(generic, "mcp__duet__") ||
+		strings.Split(generic, "## 工具接入")[0] != strings.Split(claude, "## 工具接入")[0] {
+		t.Fatal("claude skill must differ from the generic one only in tool access")
 	}
 	_, body, _ := strings.Cut(b.String(), "## 共同规则")
 	common, adapter, ok := strings.Cut(body, "## 工具接入")

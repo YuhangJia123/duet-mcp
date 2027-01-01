@@ -1,0 +1,1 @@
+在 Claude Code 中 duet 工具名为 mcp__duet__duet_run、mcp__duet__duet_ledger 等，直接调用。监听用 Bash 的 run_in_background 执行 ~/.local/bin/duet listen TICKET（结束时自动通知，不轮询），保留任务号。只有确认服务故障且用户授权后，才可临时使用 Agent 子代理。
