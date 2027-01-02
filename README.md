@@ -5,7 +5,7 @@
 **给 AI 编程团队立一部宪法：一个主聊天按 DAG 调度多个 AI 并行开发，每一步都过独立审计和实测门禁。**
 
 [![Go](https://img.shields.io/badge/Go-1.25%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](mcp/native/go.mod)
-[![Backends](https://img.shields.io/badge/Backends-Codex%20%7C%20Claude%20Code-6E56CF?style=flat-square)](docs/worker-config.md)
+[![Workers](https://img.shields.io/badge/Workers-any%20agent%20CLI-6E56CF?style=flat-square)](#%EF%B8%8F-架构)
 [![Clients](https://img.shields.io/badge/Clients-Antigravity%20%7C%20Codex%20%7C%20Claude%20Code-111827?style=flat-square)](#-快速开始)
 [![License](https://img.shields.io/badge/License-MIT-22C55E?style=flat-square)](mcp/native/LICENSE)
 
@@ -29,7 +29,7 @@
 Duet 的办法是**两件东西配合**：
 
 1. **一部开发宪法 + 一套工作流**：写进 Skill 和每张派单的提示词，规定主聊天怎么拆、怎么派、怎么审，worker 怎么做、怎么交；
-2. **一个 MCP 调度引擎**：真正去启动 Codex / Claude Code 干活，并把宪法里能机器检查的部分变成**硬门禁**——交付缺项会被标红，下游不会启动。
+2. **一个 MCP 调度引擎**：把命令行 AI 编程工具（CLI）接进来当 worker 干活——只要是 CLI 就能接，目前内置 Codex 和 Claude Code；同时把宪法里能机器检查的部分变成**硬门禁**——交付缺项会被标红，下游不会启动。
 
 你只和主聊天说话，剩下的由它按宪法调度。
 
@@ -191,7 +191,7 @@ curl -fsSL https://raw.githubusercontent.com/YuhangJia123/duet-mcp/main/install.
 
 | 概念 | 是什么 | 例子 |
 | :--- | :--- | :--- |
-| **provider** | 一个 CLI 的配置：后端、程序路径、独立 home、模型 | `codex`、`claude` |
+| **provider** | 一个接入的 CLI 的配置：后端、程序路径、独立 home、模型 | `codex`、`claude` |
 | **channel** | provider 下的一条上游 API 渠道，各有并发上限 | `official`、`relay` |
 | **worker** | `[provider, channel]` 组合，任务真正跑在它上面 | `["claude", "official"]` |
 
@@ -232,7 +232,7 @@ curl -fsSL https://raw.githubusercontent.com/YuhangJia123/duet-mcp/main/install.
 1. **模式层**：build / verify / scout × coordinator / leaf，决定注入哪些宪法条款、权限和回收策略；
 2. **功能层**：DAG 调度、交付门禁、巡检、账本、GPU 授权、证据凭据；
 3. **worker 抽象层**（`internal/worker`）：统一的运行规格，上层不碰任何 CLI 参数；
-4. **后端层**（`internal/backends/<cli>`）：Codex、Claude Code 各一个适配器，新增 CLI 只加一个目录。
+4. **后端层**（`internal/backends/<cli>`）：每个 CLI 一个适配器，只负责把统一的运行规格翻译成这个 CLI 的命令行、会话续接和回收。目前内置 Codex 和 Claude Code；接入新的 CLI 只需加一个适配器目录并在 `settings.go` 登记，宪法、工作流和门禁原样适用。
 
 排队中的任务不占 API 名额，真正启动才领槽；任务编号在保留数量内循环复用；已结束的总包在空闲时自动回收会话。
 
