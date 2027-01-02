@@ -110,7 +110,7 @@ func TestChannelOverflowSpillsToLowerWeightChannel(t *testing.T) {
 		},
 	}
 
-	s1, ch1, err := router.reserve("claudeworker", prov, "", nil)
+	s1, ch1, err := reserveCh(router, "claudeworker", prov, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestChannelOverflowSpillsToLowerWeightChannel(t *testing.T) {
 		t.Fatalf("first slot = %q, want official-pro", ch1.Name)
 	}
 
-	s2, ch2, err := router.reserve("claudeworker", prov, "", nil)
+	s2, ch2, err := reserveCh(router, "claudeworker", prov, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestChannelOverflowSpillsToLowerWeightChannel(t *testing.T) {
 		t.Fatalf("overflow slot = %q, want omni-api", ch2.Name)
 	}
 
-	s3, ch3, err := router.reserve("claudeworker", prov, "", nil)
+	s3, ch3, err := reserveCh(router, "claudeworker", prov, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,13 +138,13 @@ func TestChannelOverflowSpillsToLowerWeightChannel(t *testing.T) {
 	}
 
 	// All 1 + 2 = 3 slots held -> next reserve must report ErrSlotBusy.
-	if _, _, err := router.reserve("claudeworker", prov, "", nil); err == nil {
+	if _, _, err := reserveCh(router, "claudeworker", prov, ""); err == nil {
 		t.Fatal("expected ErrSlotBusy when all channel slots full")
 	}
 
 	// Releasing official-pro slot returns priority to official-pro.
 	s1.Close()
-	s4, ch4, err := router.reserve("claudeworker", prov, "", nil)
+	s4, ch4, err := reserveCh(router, "claudeworker", prov, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestChannelRateLimitCooldownAndAutomaticFailover(t *testing.T) {
 		},
 	}
 
-	slot, ch, err := router.reserve("claudeworker", prov, "", nil)
+	slot, ch, err := reserveCh(router, "claudeworker", prov, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,14 +211,8 @@ func TestChannelRateLimitCooldownAndAutomaticFailover(t *testing.T) {
 	}
 
 	choice := &channelChoice{}
-	choice.set(ch)
-	runner := &channelRunner{
-		base:     fake,
-		router:   router,
-		provName: "claudeworker",
-		provCfg:  prov,
-		choice:   choice,
-	}
+	choice.set(lane{prov: "claudeworker", cfg: prov, ch: ch})
+	runner := &laneRunner{base: fixedBase(fake), router: router, lanes: provLanes("claudeworker", prov), choice: choice}
 
 	res, err := runner.Run(context.Background(), worker.RunSpec{Model: "claude-opus-5-5"}, worker.Hooks{})
 	if err != nil || res.ExitCode != 0 || res.ThreadID != "sess-1" {
@@ -235,7 +229,7 @@ func TestChannelRateLimitCooldownAndAutomaticFailover(t *testing.T) {
 	}
 
 	// Next reservation during cooldown must skip official-pro and go straight to omni-api.
-	slot2, ch2, err := router.reserve("claudeworker", prov, "", nil)
+	slot2, ch2, err := reserveCh(router, "claudeworker", prov, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +241,7 @@ func TestChannelRateLimitCooldownAndAutomaticFailover(t *testing.T) {
 	// Cross-process router reading the same home must also observe the persisted cooldown.
 	router2 := newChannelRouter(home)
 	router2.now = func() time.Time { return now.Add(60 * time.Second) }
-	slot3, ch3, err := router2.reserve("claudeworker", prov, "", nil)
+	slot3, ch3, err := reserveCh(router2, "claudeworker", prov, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +252,7 @@ func TestChannelRateLimitCooldownAndAutomaticFailover(t *testing.T) {
 
 	// After cooldown expires, official-pro is primary again.
 	now = now.Add(301 * time.Second)
-	slot4, ch4, err := router.reserve("claudeworker", prov, "", nil)
+	slot4, ch4, err := reserveCh(router, "claudeworker", prov, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,8 +278,8 @@ func TestChannelNonRateLimitErrorDoesNotFailover(t *testing.T) {
 		},
 	}
 	choice := &channelChoice{}
-	choice.set(prov.Channels[0])
-	runner := &channelRunner{base: fake, router: router, provName: "claudeworker", provCfg: prov, choice: choice}
+	choice.set(lane{prov: "claudeworker", cfg: prov, ch: prov.Channels[0]})
+	runner := &laneRunner{base: fixedBase(fake), router: router, lanes: provLanes("claudeworker", prov), choice: choice}
 
 	res, err := runner.Run(context.Background(), worker.RunSpec{}, worker.Hooks{})
 	if err != nil || res.ExitCode != 1 {
@@ -295,7 +289,7 @@ func TestChannelNonRateLimitErrorDoesNotFailover(t *testing.T) {
 		t.Fatalf("non-rate-limit error retried unexpectedly: %d calls", len(fake.calls))
 	}
 	// Primary must NOT be in cooldown.
-	s, ch, err := router.reserve("claudeworker", prov, "", nil)
+	s, ch, err := reserveCh(router, "claudeworker", prov, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,9 +309,9 @@ func TestChannelStickyResume(t *testing.T) {
 			{Name: "omni-api", MaxConcurrency: 50, CooldownSec: 300},
 		},
 	}
-	router.rememberSticky("thread-abc", "omni-api")
+	router.rememberSticky("thread-abc", "claudeworker__omni-api")
 
-	s, ch, err := router.reserve("claudeworker", prov, router.stickyChannel("thread-abc"), nil)
+	s, ch, err := reserveCh(router, "claudeworker", prov, router.stickyChannel("thread-abc"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,8 +321,8 @@ func TestChannelStickyResume(t *testing.T) {
 	}
 
 	// If sticky channel enters cooldown, resume falls back to healthy official-pro.
-	router.markCooldown("claudeworker", prov.Channels[1])
-	s2, ch2, err := router.reserve("claudeworker", prov, router.stickyChannel("thread-abc"), nil)
+	router.markCooldown(lane{prov: "claudeworker", cfg: prov, ch: prov.Channels[1]})
+	s2, ch2, err := reserveCh(router, "claudeworker", prov, router.stickyChannel("thread-abc"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -518,7 +512,7 @@ func TestChannelFailClosedProxyGateAndLease(t *testing.T) {
 	router := newChannelRouter(home)
 
 	// 1. Proxy is listening, but lease.json is missing -> MUST fail closed and skip official!
-	s1, ch1, err := router.reserve("claudeworker", prov, "", nil)
+	s1, ch1, err := reserveCh(router, "claudeworker", prov, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -532,7 +526,7 @@ func TestChannelFailClosedProxyGateAndLease(t *testing.T) {
 	if err := os.WriteFile(leasePath, []byte(leaseJSON), 0600); err != nil {
 		t.Fatal(err)
 	}
-	s2, ch2, err := router.reserve("claudeworker", prov, "", nil)
+	s2, ch2, err := reserveCh(router, "claudeworker", prov, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -557,7 +551,7 @@ func TestChannelFailClosedProxyGateAndLease(t *testing.T) {
 
 	// 3. Stop the proxy listener -> MUST fail closed and skip official immediately!
 	stopProxy()
-	s3, ch3, err := router.reserve("claudeworker", prov, "", nil)
+	s3, ch3, err := reserveCh(router, "claudeworker", prov, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -570,7 +564,7 @@ func TestChannelFailClosedProxyGateAndLease(t *testing.T) {
 	badProxy, stopBad := startFakeConnectProxy(t, "HTTP/1.1 502 Bad Gateway")
 	defer stopBad()
 	prov.Channels[0].RequireProxy = badProxy
-	s4, ch4, err := router.reserve("claudeworker", prov, "", nil)
+	s4, ch4, err := reserveCh(router, "claudeworker", prov, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -606,14 +600,14 @@ func TestChannelMidRunProxyDropFailsOverToRelay(t *testing.T) {
 			return worker.RunResult{ExitCode: 0, ThreadID: "sess-relay", LastMessage: "ok"}, nil
 		},
 	}
-	slot, ch, err := router.reserve("claudeworker", prov, "", nil)
+	slot, ch, err := reserveCh(router, "claudeworker", prov, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer slot.Close()
 	choice := &channelChoice{}
-	choice.set(ch)
-	runner := &channelRunner{base: fake, router: router, provName: "claudeworker", provCfg: prov, choice: choice}
+	choice.set(lane{prov: "claudeworker", cfg: prov, ch: ch})
+	runner := &laneRunner{base: fixedBase(fake), router: router, lanes: provLanes("claudeworker", prov), choice: choice}
 
 	res, err := runner.Run(context.Background(), worker.RunSpec{}, worker.Hooks{})
 	if err != nil || res.ExitCode != 0 || res.ThreadID != "sess-relay" {
@@ -669,13 +663,13 @@ func TestChannelUpstreamUnavailableFailsOver(t *testing.T) {
 			return worker.RunResult{ExitCode: 0, LastMessage: "ok"}, nil
 		}}
 		choice := &channelChoice{}
-		choice.set(prov.Channels[0])
-		runner := &channelRunner{base: fake, router: router, provName: "codexworker", provCfg: prov, choice: choice}
+		choice.set(lane{prov: "codexworker", cfg: prov, ch: prov.Channels[0]})
+		runner := &laneRunner{base: fixedBase(fake), router: router, lanes: provLanes("codexworker", prov), choice: choice}
 		res, err := runner.Run(context.Background(), worker.RunSpec{}, worker.Hooks{})
 		if err != nil || res.ExitCode != 0 || len(fake.calls) != 2 {
 			t.Fatalf("%q: res=%+v err=%v calls=%d, want failover to the second pool", failure, res, err, len(fake.calls))
 		}
-		s, ch, err := router.reserve("codexworker", prov, "", nil)
+		s, ch, err := reserveCh(router, "codexworker", prov, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -684,4 +678,17 @@ func TestChannelUpstreamUnavailableFailsOver(t *testing.T) {
 			t.Fatalf("%q: next reservation = %q, want the down pool cooling", failure, ch.Name)
 		}
 	}
+}
+
+func provLanes(name string, p ProviderConfig) []lane {
+	return Lanes{name}.expand(map[string]ProviderConfig{name: p})
+}
+
+func reserveCh(r *channelRouter, name string, p ProviderConfig, sticky string) (*os.File, ChannelConfig, error) {
+	f, l, err := r.reserveLane(provLanes(name, p), sticky, nil)
+	return f, l.ch, err
+}
+
+func fixedBase(r worker.Runner) func(string) worker.Runner {
+	return func(string) worker.Runner { return r }
 }

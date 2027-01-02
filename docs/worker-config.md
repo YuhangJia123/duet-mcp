@@ -98,7 +98,11 @@ Duet 废除了旧版分散的 `host.json`、`policies.json`、`modules.json`，�
   ~/.local/bin/duet cc-switch import claudeworker          # 预览（不改文件）
   ~/.local/bin/duet cc-switch import claudeworker --apply  # 写入 duet.json (chmod 600)
   ```
-- `overrides`：按 `scope:mode`（如 `coordinator:verify`）、`scope`（`coordinator` / `leaf`）或 `mode`（`build` / `verify`）把特定任务路由到指定 Provider；未命中时走 `default_provider`。
+- `overrides`：按客户端路由（`claude` / `antigravity` / `codex`，优先级最高）、`scope:mode`（如 `coordinator:verify`）、`scope`（`coordinator` / `leaf`）或 `mode`（`build` / `verify` / `scout`）把任务路由到 lane 列表；未命中时走 `default_provider`。值写一个 worker（`"codexworker"`），或按优先级排的 lane 列表：
+  ```json
+  "overrides": { "build": ["claudeworker/claude-official", "codexworker"] }
+  ```
+  一条 lane 是一个【worker, provider】组合：`"worker"` 展开为它全部启用的渠道（按顺序），`"worker/渠道"` 只取这一条。任务从第一条有空位、未冷却的 lane 开始；遇 429 或 502/503/504 冷却这条并换下一条，可跨 CLI，模型、effort 与沙箱随 lane 所属 worker 切换（派单显式给的 model / effort 与角色 effort 表除外）；续跑会话只在原 worker 的 lane 里换。
 - `coordinator_keep`：每个客户端保留的已结束总包任务数（默认 `200`）；超过后自动淘汰最老任务目录，空闲时由对应后端的 `Reclaim` 自动回收对应会话。
 
 ### 并发与防阻塞机制

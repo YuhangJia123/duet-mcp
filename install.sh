@@ -79,7 +79,7 @@ install_claude() {
   if [ -d "$backup_dir" ]; then
     echo "  Backup : $backup_dir"
   fi
-  echo "Workers: add \"claude\": \"<provider>\" under overrides in duet.json to choose them; start a new Claude Code session to load duet."
+  echo "Workers: add \"claude\": \"<provider>\" (or a lane list) under overrides in duet.json to choose them; start a new Claude Code session to load duet."
 }
 
 install_antigravity() {

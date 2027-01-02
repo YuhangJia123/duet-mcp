@@ -145,12 +145,12 @@ func (r *channelRouter) cooldownUntilLocked(poolKey string, now time.Time) time.
 	return until
 }
 
-func (r *channelRouter) markCooldown(provName string, ch ChannelConfig) {
-	if r == nil || ch.CooldownSec <= 0 {
+func (r *channelRouter) markCooldown(l lane) {
+	if r == nil || l.ch.CooldownSec <= 0 {
 		return
 	}
-	poolKey := ch.poolKey(provName)
-	until := r.currentTime().Add(time.Duration(ch.CooldownSec) * time.Second)
+	poolKey := l.key()
+	until := r.currentTime().Add(time.Duration(l.ch.CooldownSec) * time.Second)
 	r.mu.Lock()
 	if until.After(r.cooldowns[poolKey]) {
 		r.cooldowns[poolKey] = until
@@ -172,8 +172,8 @@ func (r *channelRouter) stickyChannel(threadID string) string {
 	return r.sticky[threadID]
 }
 
-func (r *channelRouter) rememberSticky(threadID, chName string) {
-	if r == nil || threadID == "" || chName == "" {
+func (r *channelRouter) rememberSticky(threadID, laneKey string) {
+	if r == nil || threadID == "" || laneKey == "" {
 		return
 	}
 	r.mu.Lock()
@@ -181,88 +181,75 @@ func (r *channelRouter) rememberSticky(threadID, chName string) {
 	if len(r.sticky) > 2048 {
 		clear(r.sticky)
 	}
-	r.sticky[threadID] = chName
+	r.sticky[threadID] = laneKey
 }
 
-// orderedCandidates returns enabled channels in selection order:
-//  1. Healthy (non-cooling) channels in array order, with stickyChannel
-//     promoted to first when healthy (preserving prompt cache on resume).
-//  2. Only if every enabled channel is currently cooling, fall back to cooling
-//     channels ordered by soonest cooldown expiry so jobs never deadlock.
-func (r *channelRouter) orderedCandidates(provName string, prov ProviderConfig, stickyName string) []ChannelConfig {
-	active := prov.activeChannels()
-	if len(active) == 0 {
-		return nil
-	}
+// orderedLanes returns lanes in selection order:
+//  1. Healthy (non-cooling) lanes in list order, with the sticky lane promoted
+//     to first when healthy (preserving prompt cache on resume).
+//  2. Only if every lane is cooling, cooling lanes by soonest expiry so jobs
+//     never deadlock.
+func (r *channelRouter) orderedLanes(lanes []lane, stickyKey string) []lane {
 	now := r.currentTime()
 	r.mu.Lock()
-	var ready []ChannelConfig
+	var ready []lane
 	type coolItem struct {
-		ch    ChannelConfig
+		l     lane
 		until time.Time
 	}
 	var cooling []coolItem
-	for _, ch := range active {
-		until := r.cooldownUntilLocked(ch.poolKey(provName), now)
-		if until.IsZero() {
-			ready = append(ready, ch)
+	for _, l := range lanes {
+		if until := r.cooldownUntilLocked(l.key(), now); until.IsZero() {
+			ready = append(ready, l)
 		} else {
-			cooling = append(cooling, coolItem{ch: ch, until: until})
+			cooling = append(cooling, coolItem{l, until})
 		}
 	}
 	r.mu.Unlock()
-
 	if len(ready) > 0 {
-		if stickyName != "" {
-			for i, ch := range ready {
-				if ch.Name == stickyName && i > 0 {
-					copy(ready[1:i+1], ready[0:i])
-					ready[0] = ch
-					break
-				}
+		for i, l := range ready {
+			if stickyKey != "" && l.key() == stickyKey && i > 0 {
+				copy(ready[1:i+1], ready[0:i])
+				ready[0] = l
+				break
 			}
 		}
 		return ready
 	}
-	sort.SliceStable(cooling, func(i, j int) bool {
-		return cooling[i].until.Before(cooling[j].until)
-	})
-	out := make([]ChannelConfig, 0, len(cooling))
+	sort.SliceStable(cooling, func(i, j int) bool { return cooling[i].until.Before(cooling[j].until) })
+	out := make([]lane, 0, len(cooling))
 	for _, item := range cooling {
-		out = append(out, item.ch)
+		out = append(out, item.l)
 	}
 	return out
 }
 
-func (r *channelRouter) reserve(provName string, prov ProviderConfig, stickyName string, exclude map[string]bool) (*os.File, ChannelConfig, error) {
-	candidates := r.orderedCandidates(provName, prov, stickyName)
+// reserveLane takes a concurrency slot on the first usable lane not in exclude.
+func (r *channelRouter) reserveLane(lanes []lane, stickyKey string, exclude map[string]bool) (*os.File, lane, error) {
 	var tried int
 	var lastErr error
-	for _, ch := range candidates {
-		if exclude[ch.Name] {
-			continue
-		}
-		if !r.proxyReady(ch) {
+	for _, l := range r.orderedLanes(lanes, stickyKey) {
+		if exclude[l.key()] || !r.proxyReady(l.ch) {
 			continue
 		}
 		tried++
-		f, err := session.Reserve(r.home, ch.poolKey(provName), ch.MaxConcurrency)
+		f, err := session.Reserve(r.home, l.key(), l.limit())
 		if err == nil {
-			return f, ch, nil
+			return f, l, nil
 		}
 		if errors.Is(err, session.ErrBusy) {
 			lastErr = jobs.ErrSlotBusy
 			continue
 		}
-		return nil, ChannelConfig{}, err
+		return nil, lane{}, err
 	}
 	if errors.Is(lastErr, jobs.ErrSlotBusy) {
-		return nil, ChannelConfig{}, jobs.ErrSlotBusy
+		return nil, lane{}, jobs.ErrSlotBusy
 	}
 	if tried == 0 {
-		return nil, ChannelConfig{}, fmt.Errorf("no available channel for provider %s (proxy tunnel down or all channels excluded)", provName)
+		return nil, lane{}, fmt.Errorf("no available lane (proxy tunnel down or all lanes excluded)")
 	}
-	return nil, ChannelConfig{}, fmt.Errorf("no available channel for provider %s", provName)
+	return nil, lane{}, fmt.Errorf("no available lane")
 }
 
 func resolveChannelEnv(ch ChannelConfig) (map[string]string, error) {
@@ -430,41 +417,52 @@ func isProxyFailure(res worker.RunResult, stderrPath string) bool {
 
 type channelChoice struct {
 	mu sync.Mutex
-	ch ChannelConfig
+	l  lane
 	ok bool
 }
 
-func (c *channelChoice) set(ch ChannelConfig) {
+func (c *channelChoice) set(l lane) {
 	c.mu.Lock()
-	c.ch = ch
+	c.l = l
 	c.ok = true
 	c.mu.Unlock()
 }
 
-func (c *channelChoice) get() (ChannelConfig, bool) {
+func (c *channelChoice) get() (lane, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.ch, c.ok
+	return c.l, c.ok
 }
 
-type channelRunner struct {
-	base     worker.Runner
-	router   *channelRouter
-	provName string
-	provCfg  ProviderConfig
-	choice   *channelChoice
+// laneRunner runs a job on its reserved lane and fails over down the lane list
+// when a lane is rate limited, its upstream is unavailable or its required
+// proxy dropped. Lanes may belong to different worker CLIs.
+type laneRunner struct {
+	base          func(prov string) worker.Runner
+	router        *channelRouter
+	lanes         []lane
+	choice        *channelChoice
+	explicitModel bool // the order named a model: keep it on every lane
+	fixedEffort   bool // the order or the role table set effort
 }
 
-func (r *channelRunner) Run(ctx context.Context, spec worker.RunSpec, hooks worker.Hooks) (worker.RunResult, error) {
-	ch, ok := r.choice.get()
-	if !ok {
-		active := r.provCfg.activeChannels()
-		if len(active) == 0 {
-			return r.base.Run(ctx, spec, hooks)
-		}
-		ch = active[0]
+// onLane adapts a run to a lane's worker and channel.
+func (r *laneRunner) onLane(spec worker.RunSpec, l lane) (worker.RunSpec, error) {
+	if !r.explicitModel {
+		spec.Model = l.cfg.Model
 	}
+	if !r.fixedEffort {
+		spec.Effort = l.cfg.Effort
+	}
+	spec.NoOSSandbox = l.cfg.Sandbox == "off"
+	return applyChannelToSpec(spec, l.ch)
+}
 
+func (r *laneRunner) Run(ctx context.Context, spec worker.RunSpec, hooks worker.Hooks) (worker.RunResult, error) {
+	l, ok := r.choice.get()
+	if !ok {
+		l = r.lanes[0]
+	}
 	tried := map[string]bool{}
 	var extraSlots []*os.File
 	defer func() {
@@ -472,50 +470,44 @@ func (r *channelRunner) Run(ctx context.Context, spec worker.RunSpec, hooks work
 			_ = f.Close()
 		}
 	}()
-
+	next := func() bool {
+		slot, nl, err := r.router.reserveLane(r.lanes, "", tried)
+		if err != nil {
+			return false
+		}
+		extraSlots = append(extraSlots, slot)
+		l = nl
+		return true
+	}
 	for {
-		tried[ch.Name] = true
-		if !r.router.proxyReady(ch) {
-			if len(tried) >= len(r.provCfg.activeChannels()) {
+		tried[l.key()] = true
+		if !r.router.proxyReady(l.ch) {
+			if !next() {
 				return worker.RunResult{ExitCode: 1, Failure: "required proxy tunnel unavailable"}, nil
 			}
-			slot, nextCh, err := r.router.reserve(r.provName, r.provCfg, "", tried)
-			if err != nil {
-				return worker.RunResult{ExitCode: 1, Failure: "required proxy tunnel unavailable"}, nil
-			}
-			extraSlots = append(extraSlots, slot)
-			ch = nextCh
 			continue
 		}
-		runSpec, err := applyChannelToSpec(spec, ch)
+		runSpec, err := r.onLane(spec, l)
 		if err != nil {
 			return worker.RunResult{}, err
 		}
-		res, runErr := r.base.Run(ctx, runSpec, hooks)
+		res, runErr := r.base(l.prov).Run(ctx, runSpec, hooks)
 		if runErr == nil && res.ExitCode == 0 {
-			r.router.rememberSticky(res.ThreadID, ch.Name)
+			r.router.rememberSticky(res.ThreadID, l.key())
 			return res, nil
 		}
-		proxyDrop := ch.RequireProxy != "" && (isProxyFailure(res, spec.StderrPath) || !r.router.proxyReady(ch))
+		proxyDrop := l.ch.RequireProxy != "" && (isProxyFailure(res, spec.StderrPath) || !r.router.proxyReady(l.ch))
 		exhausted := isChannelExhausted(res, spec.StderrPath)
 		if ctx.Err() != nil || (!exhausted && !proxyDrop) {
-			if res.ThreadID != "" {
-				r.router.rememberSticky(res.ThreadID, ch.Name)
-			}
+			r.router.rememberSticky(res.ThreadID, l.key())
 			return res, runErr
 		}
 		if exhausted {
-			r.router.markCooldown(r.provName, ch)
+			r.router.markCooldown(l)
 		}
-		if len(tried) >= len(r.provCfg.activeChannels()) {
+		if !next() {
 			return res, runErr
 		}
-		slot, nextCh, err := r.router.reserve(r.provName, r.provCfg, "", tried)
-		if err != nil {
-			return res, runErr
-		}
-		extraSlots = append(extraSlots, slot)
-		ch = nextCh
 	}
 }
 

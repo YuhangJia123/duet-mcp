@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,7 +15,6 @@ import (
 	"github.com/buerka/codex-mcp/internal/jobs"
 	"github.com/buerka/codex-mcp/internal/output"
 	"github.com/buerka/codex-mcp/internal/policy"
-	"github.com/buerka/codex-mcp/internal/session"
 	"github.com/buerka/codex-mcp/internal/worker"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -44,6 +42,15 @@ func (a *App) providerFor(scope, mode string) (string, ProviderConfig, worker.Ba
 	if a.duetCfg.DefaultProvider == "" {
 		return "", ProviderConfig{}, a.backend
 	}
+	name, prov := a.duetCfg.resolveProvider(a.overrideKeys(scope, mode)...)
+	if b, ok := a.backends[name]; ok {
+		return name, prov, b
+	}
+	return name, prov, a.backend
+}
+
+// overrideKeys lists the override keys for a role, most specific first.
+func (a *App) overrideKeys(scope, mode string) []string {
 	var keys []string
 	if scope != "" && mode != "" {
 		keys = append(keys, scope+":"+mode)
@@ -63,11 +70,7 @@ func (a *App) providerFor(scope, mode string) (string, ProviderConfig, worker.Ba
 	if root.route != "" && root.route != "child" {
 		keys = append([]string{root.route}, keys...)
 	}
-	name, prov := a.duetCfg.resolveProvider(keys...)
-	if b, ok := a.backends[name]; ok {
-		return name, prov, b
-	}
-	return name, prov, a.backend
+	return keys
 }
 
 // Text wraps a plain-text payload as the only tool content. Every response
@@ -187,12 +190,15 @@ func (a *App) Run(ctx context.Context, req *mcp.CallToolRequest, in RunIn) (*mcp
 	}
 	in.Cwd = cwd
 	provName, provCfg, provBackend := a.providerFor(in.scope, in.mode)
+	explicitModel := in.Model != ""
+	fixedEffort := in.Effort != ""
 	if in.Model == "" && provCfg.Model != "" {
 		in.Model = provCfg.Model
 	}
 	if in.Effort == "" && in.mode != "" {
 		in.Effort = a.duetCfg.effortFor(in.scope, in.mode)
 	}
+	fixedEffort = fixedEffort || in.Effort != ""
 	if in.Effort == "" && provCfg.Effort != "" {
 		in.Effort = provCfg.Effort
 	}
@@ -218,56 +224,45 @@ func (a *App) Run(ctx context.Context, req *mcp.CallToolRequest, in RunIn) (*mcp
 
 	var acquireSlot func() (*os.File, error)
 	var jobRunner worker.Runner
-	if provBackend != nil && len(a.backends) > 0 {
-		guarded := readOnlyGuard{priorInjector{provBackend}}
-		if a.unified() && in.scope == "coordinator" {
-			jobRunner = &coordinator{base: guarded, a: a}
-		} else {
-			jobRunner = guarded
+	baseFor := func(prov string) worker.Runner {
+		b, ok := a.backends[prov]
+		if !ok {
+			b = provBackend
 		}
+		guarded := readOnlyGuard{priorInjector{b}}
+		if a.unified() && in.scope == "coordinator" {
+			return &coordinator{base: guarded, a: a}
+		}
+		return guarded
+	}
+	if provBackend != nil && len(a.backends) > 0 {
+		jobRunner = baseFor(provName)
 	}
 	if (a.unified() || a.route == "child") && a.home != "" && provName != "" {
-		if len(provCfg.Channels) > 0 {
-			router := a.channels
-			if router == nil {
-				router = newChannelRouter(a.home)
-				a.channels = router
+		router := a.channels
+		if router == nil {
+			router = newChannelRouter(a.home)
+			a.channels = router
+		}
+		lanes := a.duetCfg.resolveLanes(a.overrideKeys(in.scope, in.mode)...)
+		if len(lanes) == 0 {
+			return ToolError(fmt.Errorf("provider %s has no enabled lane", provName))
+		}
+		sticky := router.stickyChannel(in.ThreadID)
+		if in.ThreadID != "" {
+			lanes = sameWorker(lanes, sticky) // a thread resumes on the worker that owns it
+		}
+		choice := &channelChoice{}
+		acquireSlot = func() (*os.File, error) {
+			f, l, err := router.reserveLane(lanes, sticky, nil)
+			if err != nil {
+				return nil, err
 			}
-			sticky := router.stickyChannel(in.ThreadID)
-			choice := &channelChoice{}
-			pName := provName
-			pCfg := provCfg
-			acquireSlot = func() (*os.File, error) {
-				f, ch, err := router.reserve(pName, pCfg, sticky, nil)
-				if err != nil {
-					return nil, err
-				}
-				choice.set(ch)
-				return f, nil
-			}
-			if jobRunner != nil {
-				jobRunner = &channelRunner{
-					base:     jobRunner,
-					router:   router,
-					provName: pName,
-					provCfg:  pCfg,
-					choice:   choice,
-				}
-			}
-		} else {
-			limit := provCfg.MaxConcurrency
-			if limit <= 0 {
-				limit = 4
-			}
-			home := a.home
-			pool := provName
-			acquireSlot = func() (*os.File, error) {
-				f, err := session.Reserve(home, pool, limit)
-				if errors.Is(err, session.ErrBusy) {
-					return nil, jobs.ErrSlotBusy
-				}
-				return f, err
-			}
+			choice.set(l)
+			return f, nil
+		}
+		if jobRunner != nil {
+			jobRunner = &laneRunner{base: baseFor, router: router, lanes: lanes, choice: choice, explicitModel: explicitModel, fixedEffort: fixedEffort}
 		}
 	}
 	snap, err := a.mgr.Submit(jobs.Request{

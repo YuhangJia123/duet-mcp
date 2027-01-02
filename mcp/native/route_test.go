@@ -8,7 +8,7 @@ func TestClientRouteOverrideOutranksMode(t *testing.T) {
 	cfg := DuetConfig{
 		DefaultProvider: "codex",
 		Providers:       map[string]ProviderConfig{"codex": {}, "claude": {}},
-		Overrides:       map[string]string{"build": "claude", "claude": "codex"},
+		Overrides:       map[string]Lanes{"build": {"claude"}, "claude": {"codex"}},
 	}
 	root := &App{route: "claude", duetCfg: cfg}
 	child := &App{route: "child", duetCfg: cfg, hierarchy: &hierarchy{parent: root}}
