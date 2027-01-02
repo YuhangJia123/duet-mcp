@@ -244,17 +244,17 @@ func (a *App) Run(ctx context.Context, req *mcp.CallToolRequest, in RunIn) (*mcp
 			router = newChannelRouter(a.home)
 			a.channels = router
 		}
-		lanes := a.duetCfg.resolveLanes(a.overrideKeys(in.scope, in.mode)...)
-		if len(lanes) == 0 {
-			return ToolError(fmt.Errorf("provider %s has no enabled lane", provName))
+		workers := a.duetCfg.resolveWorkers(a.overrideKeys(in.scope, in.mode)...)
+		if len(workers) == 0 {
+			return ToolError(fmt.Errorf("provider %s has no enabled pair", provName))
 		}
 		sticky := router.stickyChannel(in.ThreadID)
 		if in.ThreadID != "" {
-			lanes = sameWorker(lanes, sticky) // a thread resumes on the worker that owns it
+			workers = sameProvider(workers, sticky) // a thread resumes on the worker that owns it
 		}
 		choice := &channelChoice{}
 		acquireSlot = func() (*os.File, error) {
-			f, l, err := router.reserveLane(lanes, sticky, nil)
+			f, l, err := router.reserveWorker(workers, sticky, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -262,7 +262,7 @@ func (a *App) Run(ctx context.Context, req *mcp.CallToolRequest, in RunIn) (*mcp
 			return f, nil
 		}
 		if jobRunner != nil {
-			jobRunner = &laneRunner{base: baseFor, router: router, lanes: lanes, choice: choice, explicitModel: explicitModel, fixedEffort: fixedEffort}
+			jobRunner = &failoverRunner{base: baseFor, router: router, workers: workers, choice: choice, explicitModel: explicitModel, fixedEffort: fixedEffort}
 		}
 	}
 	snap, err := a.mgr.Submit(jobs.Request{

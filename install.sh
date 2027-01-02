@@ -52,12 +52,14 @@ install_binary() {
   chmod 700 "$stage_bin"
   mv -f "$stage_bin" "$duet_home/duet"
   ln -sf "$duet_home/duet" "$bin_dir/duet"
-  migrate_lanes "$duet_home/duet.json" "$2"
+  migrate_workers "$duet_home/duet.json" "$2"
 }
 
-# migrate_lanes FILE BACKUP_DIR: overrides are lane lists; wrap any
-# single-worker string value in a list (the original is kept in BACKUP_DIR).
-migrate_lanes() {
+# migrate_workers FILE BACKUP_DIR: an override is a list of workers, each
+# ["provider","channel"] (["provider"] when it has no channels). Older values
+# ("provider", "provider/channel", or lists of them) are rewritten; a bare
+# provider becomes all of its channels in order. The original stays in BACKUP_DIR.
+migrate_workers() {
   [ -f "$1" ] || return 0
   command -v python3 >/dev/null 2>&1 || { echo "Error: python3 is required to update duet.json overrides." >&2; exit 1; }
   backup_path "$1" "$2" "duet.json"
@@ -66,16 +68,29 @@ import json, os
 path = os.environ["DUET_JSON"]
 with open(path, encoding="utf-8") as f:
     cfg = json.load(f)
+providers = cfg.get("providers", {})
+
+def pairs(entry):
+    if isinstance(entry, list):
+        return [entry]
+    prov, _, ch = entry.partition("/")
+    if ch:
+        return [[prov, ch]]
+    chans = [c["name"] for c in providers.get(prov, {}).get("channels", [])]
+    return [[prov, c] for c in chans] or [[prov]]
+
 ov = cfg.get("overrides")
-if isinstance(ov, dict) and any(isinstance(v, str) for v in ov.values()):
-    cfg["overrides"] = {k: [v] if isinstance(v, str) else v for k, v in ov.items()}
-    tmp = path + ".lanes"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, path)
-    print("Converted duet.json overrides to lane lists")
+if isinstance(ov, dict):
+    new = {k: [p for e in (v if isinstance(v, list) else [v]) for p in pairs(e)] for k, v in ov.items()}
+    if new != ov:
+        cfg["overrides"] = new
+        tmp = path + ".workers"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+        print("Converted duet.json overrides to [provider, channel] workers")
 PY
 }
 
@@ -104,7 +119,7 @@ install_claude() {
   if [ -d "$backup_dir" ]; then
     echo "  Backup : $backup_dir"
   fi
-  echo "Workers: add \"claude\": [\"<provider>\"] (a lane list) under overrides in duet.json to choose them; start a new Claude Code session to load duet."
+  echo "Workers: add \"claude\": [[\"<provider>\", \"<channel>\"]] under overrides in duet.json to choose them; start a new Claude Code session to load duet."
 }
 
 install_antigravity() {

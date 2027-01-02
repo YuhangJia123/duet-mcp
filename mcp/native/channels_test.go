@@ -211,8 +211,8 @@ func TestChannelRateLimitCooldownAndAutomaticFailover(t *testing.T) {
 	}
 
 	choice := &channelChoice{}
-	choice.set(lane{prov: "claudeworker", cfg: prov, ch: ch})
-	runner := &laneRunner{base: fixedBase(fake), router: router, lanes: provLanes("claudeworker", prov), choice: choice}
+	choice.set(pair{prov: "claudeworker", cfg: prov, ch: ch})
+	runner := &failoverRunner{base: fixedBase(fake), router: router, workers: provWorkers("claudeworker", prov), choice: choice}
 
 	res, err := runner.Run(context.Background(), worker.RunSpec{Model: "claude-opus-5-5"}, worker.Hooks{})
 	if err != nil || res.ExitCode != 0 || res.ThreadID != "sess-1" {
@@ -278,8 +278,8 @@ func TestChannelNonRateLimitErrorDoesNotFailover(t *testing.T) {
 		},
 	}
 	choice := &channelChoice{}
-	choice.set(lane{prov: "claudeworker", cfg: prov, ch: prov.Channels[0]})
-	runner := &laneRunner{base: fixedBase(fake), router: router, lanes: provLanes("claudeworker", prov), choice: choice}
+	choice.set(pair{prov: "claudeworker", cfg: prov, ch: prov.Channels[0]})
+	runner := &failoverRunner{base: fixedBase(fake), router: router, workers: provWorkers("claudeworker", prov), choice: choice}
 
 	res, err := runner.Run(context.Background(), worker.RunSpec{}, worker.Hooks{})
 	if err != nil || res.ExitCode != 1 {
@@ -321,7 +321,7 @@ func TestChannelStickyResume(t *testing.T) {
 	}
 
 	// If sticky channel enters cooldown, resume falls back to healthy official-pro.
-	router.markCooldown(lane{prov: "claudeworker", cfg: prov, ch: prov.Channels[1]})
+	router.markCooldown(pair{prov: "claudeworker", cfg: prov, ch: prov.Channels[1]})
 	s2, ch2, err := reserveCh(router, "claudeworker", prov, router.stickyChannel("thread-abc"))
 	if err != nil {
 		t.Fatal(err)
@@ -606,8 +606,8 @@ func TestChannelMidRunProxyDropFailsOverToRelay(t *testing.T) {
 	}
 	defer slot.Close()
 	choice := &channelChoice{}
-	choice.set(lane{prov: "claudeworker", cfg: prov, ch: ch})
-	runner := &laneRunner{base: fixedBase(fake), router: router, lanes: provLanes("claudeworker", prov), choice: choice}
+	choice.set(pair{prov: "claudeworker", cfg: prov, ch: ch})
+	runner := &failoverRunner{base: fixedBase(fake), router: router, workers: provWorkers("claudeworker", prov), choice: choice}
 
 	res, err := runner.Run(context.Background(), worker.RunSpec{}, worker.Hooks{})
 	if err != nil || res.ExitCode != 0 || res.ThreadID != "sess-relay" {
@@ -663,8 +663,8 @@ func TestChannelUpstreamUnavailableFailsOver(t *testing.T) {
 			return worker.RunResult{ExitCode: 0, LastMessage: "ok"}, nil
 		}}
 		choice := &channelChoice{}
-		choice.set(lane{prov: "codexworker", cfg: prov, ch: prov.Channels[0]})
-		runner := &laneRunner{base: fixedBase(fake), router: router, lanes: provLanes("codexworker", prov), choice: choice}
+		choice.set(pair{prov: "codexworker", cfg: prov, ch: prov.Channels[0]})
+		runner := &failoverRunner{base: fixedBase(fake), router: router, workers: provWorkers("codexworker", prov), choice: choice}
 		res, err := runner.Run(context.Background(), worker.RunSpec{}, worker.Hooks{})
 		if err != nil || res.ExitCode != 0 || len(fake.calls) != 2 {
 			t.Fatalf("%q: res=%+v err=%v calls=%d, want failover to the second pool", failure, res, err, len(fake.calls))
@@ -680,12 +680,12 @@ func TestChannelUpstreamUnavailableFailsOver(t *testing.T) {
 	}
 }
 
-func provLanes(name string, p ProviderConfig) []lane {
-	return Lanes{name}.expand(map[string]ProviderConfig{name: p})
+func provWorkers(name string, p ProviderConfig) []pair {
+	return providerWorkers(name, p).expand(map[string]ProviderConfig{name: p})
 }
 
 func reserveCh(r *channelRouter, name string, p ProviderConfig, sticky string) (*os.File, ChannelConfig, error) {
-	f, l, err := r.reserveLane(provLanes(name, p), sticky, nil)
+	f, l, err := r.reserveWorker(provWorkers(name, p), sticky, nil)
 	return f, l.ch, err
 }
 

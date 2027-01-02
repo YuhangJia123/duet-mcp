@@ -32,7 +32,7 @@ Duet 废除了旧版分散的 `host.json`、`policies.json`、`modules.json`，�
   },
   "default_provider": "codex-primary",
   "overrides": {
-    "coordinator:verify": ["codex-audit"]
+    "coordinator:verify": [["codex-audit"]]
   },
   "coordinator_keep": 200,
   "conda": "/Users/你的用户名/miniconda3/bin/conda",
@@ -60,13 +60,13 @@ Duet 废除了旧版分散的 `host.json`、`policies.json`、`modules.json`，�
 
 ### 1.1 多渠道顺序顺延与 CC-Switch 一键导入
 
-同一个 Worker 可以挂载“官方订阅主渠道 + 第三方 API 备用渠道”，按数组顺序从上到下顺延：
+同一个 provider 可以挂载“官方订阅主渠道 + 第三方 API 备用渠道”，每个 provider + 渠道组合就是一个 worker，按数组顺序从上到下顺延：
 
 ```json
-"claudeworker": {
+"claude": {
   "backend": "claude",
   "cli": "/opt/homebrew/bin/claude",
-  "home": "/Users/你的用户名/.local/share/duet/homes/claudeworker",
+  "home": "/Users/你的用户名/.local/share/duet/homes/claude",
   "model": "claude-opus-5-5",
   "effort": "high",
   "channels": [
@@ -77,7 +77,7 @@ Duet 废除了旧版分散的 `host.json`、`policies.json`、`modules.json`，�
       "cooldown_sec": 300
     },
     {
-      "name": "claudeworker-api",
+      "name": "relay-api",
       "max_concurrency": 50,
       "env": {
         "ANTHROPIC_BASE_URL": "https://your-api.example.com",
@@ -89,20 +89,20 @@ Duet 废除了旧版分散的 `host.json`、`policies.json`、`modules.json`，�
 }
 ```
 
-- **并发溢出顺延**：前 2 个并发任务优先使用第 1 条 `claude-official`，第 3 个并发任务自动顺延占用第 2 条 `claudeworker-api` 槽位。
+- **并发溢出顺延**：前 2 个并发任务优先使用第 1 条 `claude-official`，第 3 个并发任务自动顺延占用第 2 条 `relay-api` 槽位。
 - **限流自动冷却与切备**：前序渠道返回 429 / 额度耗尽时自动记入冷却并无缝顺延重跑至下一健康渠道；冷却期结束后自动恢复优先。
 - **续接粘滞**：`resume` 同一 `thread_id` 时优先留在上次成功渠道以保留 Prompt Cache，仅当原渠道冷却时自动切换。
 - **从 CC-Switch 只读导入**：
   ```sh
   ~/.local/bin/duet cc-switch list --app claude
-  ~/.local/bin/duet cc-switch import claudeworker          # 预览（不改文件）
-  ~/.local/bin/duet cc-switch import claudeworker --apply  # 写入 duet.json (chmod 600)
+  ~/.local/bin/duet cc-switch import claude          # 预览（不改文件）
+  ~/.local/bin/duet cc-switch import claude --apply  # 写入 duet.json (chmod 600)
   ```
-- `overrides`：按客户端路由（`claude` / `antigravity` / `codex`，优先级最高）、`scope:mode`（如 `coordinator:verify`）、`scope`（`coordinator` / `leaf`）或 `mode`（`build` / `verify` / `scout`）把任务路由到 lane 列表；未命中时走 `default_provider`。值是按优先级排的 lane 列表，只有一个也写成列表（`["codexworker"]`）：
+- `overrides`：按客户端路由（`claude` / `antigravity` / `codex`，优先级最高）、`scope:mode`（如 `coordinator:verify`）、`scope`（`coordinator` / `leaf`）或 `mode`（`build` / `verify` / `scout`）把任务路由到 worker 列表；未命中时走 `default_provider`（它的全部渠道按顺序）。一个 worker 是一个 `["provider", "channel"]`，没有 `channels` 的 provider 写成 `["provider"]`，其余写法一律报错：
   ```json
-  "overrides": { "build": ["claudeworker/claude-official", "codexworker"] }
+  "overrides": { "build": [["claude", "claude-official"], ["codex", "omni-mac"], ["codex", "relay"]] }
   ```
-  一条 lane 是一个【worker, provider】组合：`"worker"` 展开为它全部启用的渠道（按顺序），`"worker/渠道"` 只取这一条。任务从第一条有空位、未冷却的 lane 开始；遇 429 或 502/503/504 冷却这条并换下一条，可跨 CLI，模型、effort 与沙箱随 lane 所属 worker 切换（派单显式给的 model / effort 与角色 effort 表除外）；续跑会话只在原 worker 的 lane 里换。
+  任务从第一个有空位、未冷却的 worker 开始；遇 429 或 502/503/504 冷却它并换下一个，可跨 CLI，模型、effort 与沙箱随该 worker 的 provider 切换（派单显式给的 model / effort 与角色 effort 表除外）；续跑会话只在原 provider 的 worker 里换。停用的渠道（`disabled`）自动跳过。升级时 `install.sh` / `install-mac.sh` 会先备份 duet.json，再把旧写法（`"provider"`、`"provider/channel"`）改写成这种格式，单写 provider 的展开成它的全部渠道。
 - `coordinator_keep`：每个客户端保留的已结束总包任务数（默认 `200`）；超过后自动淘汰最老任务目录，空闲时由对应后端的 `Reclaim` 自动回收对应会话。
 
 ### 并发与防阻塞机制

@@ -22,8 +22,16 @@ cp -p "$D/duet" "$D/duet.json" "$B/"
 if [ -d "$S" ]; then cp -R "$S" "$B/skill"; fi
 N="$HOME/.codex/skills/duet"
 if [ -d "$N" ]; then cp -R "$N" "$B/codex"; fi
-# Overrides are lane lists: wrap any single-worker string value in a list.
-jq 'if has("overrides") then .overrides |= map_values(if type == "string" then [.] else . end) else . end' "$B/duet.json" > "$B/duet.json.new"
+# An override is a list of workers, each ["provider","channel"] (["provider"]
+# without channels); older string forms are rewritten, a bare provider becoming
+# all of its channels in order.
+jq '.providers as $p |
+def pairs: if type == "array" then [.]
+  else (split("/")) as $s |
+    if ($s | length) > 1 then [[$s[0], ($s[1:] | join("/"))]]
+    else ([($p[$s[0]].channels // [])[] | [$s[0], .name]]) as $c | if ($c | length) > 0 then $c else [[$s[0]]] end end
+  end;
+if has("overrides") then .overrides |= map_values([(if type == "array" then .[] else . end) | pairs[]]) else . end' "$B/duet.json" > "$B/duet.json.new"
 chmod 600 "$B/duet.json.new"
 mv -f "$B/duet.json.new" "$D/duet.json"
 "$bin" doctor || { cp -p "$B/duet.json" "$D/duet.json"; exit 1; }

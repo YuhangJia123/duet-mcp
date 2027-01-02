@@ -145,7 +145,7 @@ func (r *channelRouter) cooldownUntilLocked(poolKey string, now time.Time) time.
 	return until
 }
 
-func (r *channelRouter) markCooldown(l lane) {
+func (r *channelRouter) markCooldown(l pair) {
 	if r == nil || l.ch.CooldownSec <= 0 {
 		return
 	}
@@ -172,8 +172,8 @@ func (r *channelRouter) stickyChannel(threadID string) string {
 	return r.sticky[threadID]
 }
 
-func (r *channelRouter) rememberSticky(threadID, laneKey string) {
-	if r == nil || threadID == "" || laneKey == "" {
+func (r *channelRouter) rememberSticky(threadID, workerKey string) {
+	if r == nil || threadID == "" || workerKey == "" {
 		return
 	}
 	r.mu.Lock()
@@ -181,24 +181,24 @@ func (r *channelRouter) rememberSticky(threadID, laneKey string) {
 	if len(r.sticky) > 2048 {
 		clear(r.sticky)
 	}
-	r.sticky[threadID] = laneKey
+	r.sticky[threadID] = workerKey
 }
 
-// orderedLanes returns lanes in selection order:
-//  1. Healthy (non-cooling) lanes in list order, with the sticky lane promoted
+// orderedWorkers returns workers in selection order:
+//  1. Healthy (non-cooling) workers in list order, with the sticky pair promoted
 //     to first when healthy (preserving prompt cache on resume).
-//  2. Only if every lane is cooling, cooling lanes by soonest expiry so jobs
+//  2. Only if every pair is cooling, cooling workers by soonest expiry so jobs
 //     never deadlock.
-func (r *channelRouter) orderedLanes(lanes []lane, stickyKey string) []lane {
+func (r *channelRouter) orderedWorkers(workers []pair, stickyKey string) []pair {
 	now := r.currentTime()
 	r.mu.Lock()
-	var ready []lane
+	var ready []pair
 	type coolItem struct {
-		l     lane
+		l     pair
 		until time.Time
 	}
 	var cooling []coolItem
-	for _, l := range lanes {
+	for _, l := range workers {
 		if until := r.cooldownUntilLocked(l.key(), now); until.IsZero() {
 			ready = append(ready, l)
 		} else {
@@ -217,18 +217,18 @@ func (r *channelRouter) orderedLanes(lanes []lane, stickyKey string) []lane {
 		return ready
 	}
 	sort.SliceStable(cooling, func(i, j int) bool { return cooling[i].until.Before(cooling[j].until) })
-	out := make([]lane, 0, len(cooling))
+	out := make([]pair, 0, len(cooling))
 	for _, item := range cooling {
 		out = append(out, item.l)
 	}
 	return out
 }
 
-// reserveLane takes a concurrency slot on the first usable lane not in exclude.
-func (r *channelRouter) reserveLane(lanes []lane, stickyKey string, exclude map[string]bool) (*os.File, lane, error) {
+// reserveWorker takes a concurrency slot on the first usable pair not in exclude.
+func (r *channelRouter) reserveWorker(workers []pair, stickyKey string, exclude map[string]bool) (*os.File, pair, error) {
 	var tried int
 	var lastErr error
-	for _, l := range r.orderedLanes(lanes, stickyKey) {
+	for _, l := range r.orderedWorkers(workers, stickyKey) {
 		if exclude[l.key()] || !r.proxyReady(l.ch) {
 			continue
 		}
@@ -241,15 +241,15 @@ func (r *channelRouter) reserveLane(lanes []lane, stickyKey string, exclude map[
 			lastErr = jobs.ErrSlotBusy
 			continue
 		}
-		return nil, lane{}, err
+		return nil, pair{}, err
 	}
 	if errors.Is(lastErr, jobs.ErrSlotBusy) {
-		return nil, lane{}, jobs.ErrSlotBusy
+		return nil, pair{}, jobs.ErrSlotBusy
 	}
 	if tried == 0 {
-		return nil, lane{}, fmt.Errorf("no available lane (proxy tunnel down or all lanes excluded)")
+		return nil, pair{}, fmt.Errorf("no available pair (proxy tunnel down or all workers excluded)")
 	}
-	return nil, lane{}, fmt.Errorf("no available lane")
+	return nil, pair{}, fmt.Errorf("no available pair")
 }
 
 func resolveChannelEnv(ch ChannelConfig) (map[string]string, error) {
@@ -417,37 +417,37 @@ func isProxyFailure(res worker.RunResult, stderrPath string) bool {
 
 type channelChoice struct {
 	mu sync.Mutex
-	l  lane
+	l  pair
 	ok bool
 }
 
-func (c *channelChoice) set(l lane) {
+func (c *channelChoice) set(l pair) {
 	c.mu.Lock()
 	c.l = l
 	c.ok = true
 	c.mu.Unlock()
 }
 
-func (c *channelChoice) get() (lane, bool) {
+func (c *channelChoice) get() (pair, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.l, c.ok
 }
 
-// laneRunner runs a job on its reserved lane and fails over down the lane list
-// when a lane is rate limited, its upstream is unavailable or its required
-// proxy dropped. Lanes may belong to different worker CLIs.
-type laneRunner struct {
+// failoverRunner runs a job on its reserved worker and fails over down the worker list
+// when a worker is rate limited, its upstream is unavailable or its required
+// proxy dropped. Workers may belong to different worker CLIs.
+type failoverRunner struct {
 	base          func(prov string) worker.Runner
 	router        *channelRouter
-	lanes         []lane
+	workers       []pair
 	choice        *channelChoice
-	explicitModel bool // the order named a model: keep it on every lane
+	explicitModel bool // the order named a model: keep it on every pair
 	fixedEffort   bool // the order or the role table set effort
 }
 
-// onLane adapts a run to a lane's worker and channel.
-func (r *laneRunner) onLane(spec worker.RunSpec, l lane) (worker.RunSpec, error) {
+// onWorker adapts a run to a worker's provider and channel.
+func (r *failoverRunner) onWorker(spec worker.RunSpec, l pair) (worker.RunSpec, error) {
 	if !r.explicitModel {
 		spec.Model = l.cfg.Model
 	}
@@ -458,10 +458,10 @@ func (r *laneRunner) onLane(spec worker.RunSpec, l lane) (worker.RunSpec, error)
 	return applyChannelToSpec(spec, l.ch)
 }
 
-func (r *laneRunner) Run(ctx context.Context, spec worker.RunSpec, hooks worker.Hooks) (worker.RunResult, error) {
+func (r *failoverRunner) Run(ctx context.Context, spec worker.RunSpec, hooks worker.Hooks) (worker.RunResult, error) {
 	l, ok := r.choice.get()
 	if !ok {
-		l = r.lanes[0]
+		l = r.workers[0]
 	}
 	tried := map[string]bool{}
 	var extraSlots []*os.File
@@ -471,7 +471,7 @@ func (r *laneRunner) Run(ctx context.Context, spec worker.RunSpec, hooks worker.
 		}
 	}()
 	next := func() bool {
-		slot, nl, err := r.router.reserveLane(r.lanes, "", tried)
+		slot, nl, err := r.router.reserveWorker(r.workers, "", tried)
 		if err != nil {
 			return false
 		}
@@ -487,7 +487,7 @@ func (r *laneRunner) Run(ctx context.Context, spec worker.RunSpec, hooks worker.
 			}
 			continue
 		}
-		runSpec, err := r.onLane(spec, l)
+		runSpec, err := r.onWorker(spec, l)
 		if err != nil {
 			return worker.RunResult{}, err
 		}

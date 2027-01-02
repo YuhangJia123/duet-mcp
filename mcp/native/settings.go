@@ -55,7 +55,7 @@ type ProviderConfig struct {
 type DuetConfig struct {
 	Providers       map[string]ProviderConfig `json:"providers"`
 	DefaultProvider string                    `json:"default_provider"`
-	Overrides       map[string]Lanes          `json:"overrides,omitempty"`
+	Overrides       map[string]Workers        `json:"overrides,omitempty"`
 	CoordinatorKeep int                       `json:"coordinator_keep,omitempty"`
 	// Effort sets reasoning effort by role, apart from which worker runs it.
 	// Keys: "scope:mode", "scope" or "mode"; the most specific match wins.
@@ -255,8 +255,8 @@ func (c *DuetConfig) normalizeAndValidate() error {
 		}
 		c.Providers[name] = p
 	}
-	for key, lanes := range c.Overrides {
-		if err := lanes.validate(c.Providers); err != nil {
+	for key, workers := range c.Overrides {
+		if err := workers.validate(c.Providers); err != nil {
 			return fmt.Errorf("duet.json: override %q: %w", key, err)
 		}
 	}
@@ -284,27 +284,26 @@ func (c *DuetConfig) normalizeAndValidate() error {
 	return nil
 }
 
-// resolveLanes returns the lanes of the first override key present, else the
+// resolveWorkers returns the workers of the first override key present, else the
 // default provider's.
-func (c DuetConfig) resolveLanes(keys ...string) []lane {
+func (c DuetConfig) resolveWorkers(keys ...string) []pair {
 	for _, k := range keys {
-		if lanes, ok := c.Overrides[k]; ok && k != "" {
-			return lanes.expand(c.Providers)
+		if workers, ok := c.Overrides[k]; ok && k != "" {
+			return workers.expand(c.Providers)
 		}
 	}
-	if _, ok := c.Providers[c.DefaultProvider]; ok {
-		return Lanes{c.DefaultProvider}.expand(c.Providers)
+	if p, ok := c.Providers[c.DefaultProvider]; ok {
+		return providerWorkers(c.DefaultProvider, p).expand(c.Providers)
 	}
 	return nil
 }
 
-// resolveProvider returns the worker of the first lane spec, the one whose
+// resolveProvider returns the provider of the first worker, the one whose
 // model and effort a job starts from.
 func (c DuetConfig) resolveProvider(keys ...string) (string, ProviderConfig) {
 	for _, k := range keys {
-		if lanes, ok := c.Overrides[k]; ok && k != "" {
-			name, _, _ := strings.Cut(lanes[0], "/")
-			return name, c.Providers[name]
+		if workers, ok := c.Overrides[k]; ok && k != "" {
+			return workers[0].Prov, c.Providers[workers[0].Prov]
 		}
 	}
 	if p, ok := c.Providers[c.DefaultProvider]; ok {

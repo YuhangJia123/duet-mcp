@@ -64,9 +64,9 @@ func TestLoadDuetConfigMultiProviderAndRouting(t *testing.T) {
   },
   "default_provider": "codex-primary",
   "overrides": {
-    "build": ["claude-coder"],
-    "coordinator:verify": ["codex-audit"],
-    "coordinator": ["codex-primary"]
+    "build": [["claude-coder"]],
+    "coordinator:verify": [["codex-audit"]],
+    "coordinator": [["codex-primary"]]
   },
   "coordinator_keep": 120,
   "modules": ["workspace", "research"]
@@ -116,8 +116,8 @@ func TestLoadDuetConfigRejectsInvalid(t *testing.T) {
 		{"bad_effort_value", `{"providers":{"a":{"backend":"codex"}},"default_provider":"a","effort":{"scout":"turbo"}}`, "effort"},
 		{"bad_max_turns", `{"providers":{"a":{"backend":"codex"}},"default_provider":"a","leaf_max_turns":-1}`, "leaf_max_turns"},
 		{"bad_sandbox", `{"providers":{"a":{"backend":"codex","sandbox":"none"}},"default_provider":"a"}`, "sandbox must be"},
-		{"bad_override", `{"providers":{"a":{"backend":"codex"}},"default_provider":"a","overrides":{"leaf":["missing"]}}`, "unknown provider"},
-		{"string_override", `{"providers":{"a":{"backend":"codex"}},"default_provider":"a","overrides":{"leaf":"a"}}`, "lane list"},
+		{"bad_override", `{"providers":{"a":{"backend":"codex"}},"default_provider":"a","overrides":{"leaf":[["missing"]]}}`, "unknown provider"},
+		{"string_override", `{"providers":{"a":{"backend":"codex"}},"default_provider":"a","overrides":{"leaf":["a"]}}`, "a worker is"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
