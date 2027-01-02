@@ -38,7 +38,7 @@ func (a *App) unified() bool { return clientRoute(a.route) }
 // Assignment is the unified dispatch schema (mode x scope + DAG depends_on).
 type Assignment struct {
 	Mode      string   `json:"mode" jsonschema:"build (可写构建/验证)、verify (严格只读核查/审计) 或 scout (只读侦察，只交现场地图，固定 leaf)"`
-	Scope     string   `json:"scope,omitempty" jsonschema:"coordinator (总包: 可分派 leaf + 持久循环回收，主聊天默认) 或 leaf (叶子: 禁转派 + 用完即焚，子任务强制)"`
+	Scope     string   `json:"scope,omitempty" jsonschema:"必填（scout 除外）：coordinator (总包: 可分派 leaf + 持久循环回收) 或 leaf (叶子: 禁转派 + 用完即焚，子任务强制)"`
 	Cwd       string   `json:"cwd" jsonschema:"授权项目绝对目录"`
 	Prompt    string   `json:"prompt"`
 	DependsOn []string `json:"depends_on,omitempty" jsonschema:"前置依赖任务 ID 列表；全部成功（过了交付门禁或已被放行）后自动解锁，阻塞期间不占 API 槽"`
@@ -149,11 +149,8 @@ func (a *App) assign(ctx context.Context, r *mcp.CallToolRequest, q Assignment) 
 	}
 
 	if a.unified() {
-		if scope == "" {
-			scope = "coordinator"
-		}
 		if scope != "coordinator" && scope != "leaf" {
-			return ToolError(fmt.Errorf("scope must be coordinator or leaf"))
+			return ToolError(fmt.Errorf("scope is required: coordinator or leaf"))
 		}
 		in.scope = scope
 		if q.Mode == "build" && !q.ReadOnly {

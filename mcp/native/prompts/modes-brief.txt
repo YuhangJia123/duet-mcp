@@ -1,0 +1,6 @@
+各模式的执行规范由引擎注入 worker，主聊天只需掌握各自交回什么、门禁看什么：
+- build 总包：首行按需 STATUS；【完成】【变更】【现场地图】【验证】【红线核查】【防线自审】【未完成】。PARTIAL / FAILED / NEED_APPROVAL 即挂起。
+- build leaf：【完成】【变更】【现场地图】【验证】（真实命令与原始统计）【防御净增】【未完成】；缺【验证】或【防御净增】标 proof=MISSING。方案不清或超出尺度以 PARTIAL 交回并附现场地图。
+- verify：首段【审计基线】（缺标 audit_base=MISSING），总包另交【红线核查】；【发现】【防御膨胀核验】【验收缺口】【后续步骤】，末行 VERDICT: PASS / FAIL / INCOMPLETE，非 PASS 即挂起。冷启动，范围按影响面。
+- scout：只读；【现场地图】（文件 + 符号 + 行号、上下游、必保接口、验收命令、已知坑）【未查清】，缺地图标 map=MISSING。
+- 总包（scope=coordinator）：在本域按调度规则切分，写还是派按速度定，额度内合流收口；leaf：禁转派，只做施工单内的事。

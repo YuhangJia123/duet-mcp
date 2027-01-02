@@ -33,7 +33,8 @@ func TestSharedSkill(t *testing.T) {
 	}
 	_, body, _ := strings.Cut(b.String(), "## 共同规则")
 	common, adapter, ok := strings.Cut(body, "## 工具接入")
-	if !ok || strings.Count(common, "### ") != 6 || strings.Contains(common, "codex_run") || strings.Contains(common, "duet_run") || !strings.Contains(adapter, "duet_run") || strings.Contains(adapter, "spawn_agent") {
+	// Worker prompts are injected by the engine; the skill carries only the mode brief.
+	if !ok || strings.Count(common, "### ") != 0 || !strings.Contains(common, "audit_base=MISSING") || strings.Contains(common, "codex_run") || strings.Contains(common, "duet_run") || !strings.Contains(adapter, "duet_run") || strings.Contains(adapter, "spawn_agent") {
 		t.Fatalf("common=%q adapter=%q", common, adapter)
 	}
 }
@@ -77,6 +78,12 @@ func TestModeTree(t *testing.T) {
 			defer cancel()
 			defer mgr.Shutdown(ctx)
 			q := Assignment{Mode: tc.mode, Cwd: cwd, Prompt: "test", ReadOnly: tc.ro}
+			if tc.mode != "scout" {
+				if _, _, e = a.assign(ctx, nil, q); e == nil || !strings.Contains(e.Error(), "scope is required") {
+					t.Fatalf("missing scope: err = %v", e)
+				}
+				q.Scope = "coordinator"
+			}
 			if _, _, e = a.assign(ctx, nil, q); e != nil {
 				t.Fatal(e)
 			}
@@ -357,11 +364,11 @@ func TestReceiptGates(t *testing.T) {
 		body  string
 		want  string
 	}{
-		{"verify_pass", "verify", "【红线核查】\n#1 不涉及：x\n#2 不涉及：x\n#3 涉及：跑了单测\n#4 不涉及：x\n#5 不涉及：x\n#6 不涉及：x\n#7 不涉及：x\n#8 不涉及：x\nVERDICT: PASS\n", " verdict=PASS"},
-		{"verify_fail", "verify", "#1 不涉及：x\n#2 不涉及：x\n#3 涉及：跑了单测\n#4 不涉及：x\n#5 不涉及：x\n#6 不涉及：x\n#7 不涉及：x\n#8 不涉及：x\n【验收缺口】bug\n**VERDICT: FAIL**\n", " verdict=FAIL"},
-		{"verify_incomplete", "verify", "#1 不涉及：x\n#2 不涉及：x\n#3 涉及：跑了单测\n#4 不涉及：x\n#5 不涉及：x\n#6 不涉及：x\n#7 不涉及：x\n#8 不涉及：x\n证据不足\nVERDICT: INCOMPLETE", " verdict=INCOMPLETE"},
-		{"verify_missing", "verify", "#1 不涉及：x\n#2 不涉及：x\n#3 涉及：跑了单测\n#4 不涉及：x\n#5 不涉及：x\n#6 不涉及：x\n#7 不涉及：x\n#8 不涉及：x\n看起来没问题", " verdict=MISSING_VERDICT"},
-		{"verify_skipped_redlines", "verify", "#1 不涉及：x\n- #2 涉及：y\n#4 不涉及：x\n#5 不涉及\n#6 不涉及\n#7 不涉及\n#8 不涉及\nVERDICT: PASS", " verdict=PASS redlines=MISSING#3"},
+		{"verify_pass", "coordinator:verify", "【审计基线】abc123 无\n【红线核查】\n#1 不涉及：x\n#2 不涉及：x\n#3 涉及：跑了单测\n#4 不涉及：x\n#5 不涉及：x\n#6 不涉及：x\n#7 不涉及：x\n#8 不涉及：x\nVERDICT: PASS\n", " verdict=PASS"},
+		{"verify_fail", "coordinator:verify", "【审计基线】abc123 无\n#1 不涉及：x\n#2 不涉及：x\n#3 涉及：跑了单测\n#4 不涉及：x\n#5 不涉及：x\n#6 不涉及：x\n#7 不涉及：x\n#8 不涉及：x\n【验收缺口】bug\n**VERDICT: FAIL**\n", " verdict=FAIL"},
+		{"verify_incomplete", "coordinator:verify", "【审计基线】abc123 无\n#1 不涉及：x\n#2 不涉及：x\n#3 涉及：跑了单测\n#4 不涉及：x\n#5 不涉及：x\n#6 不涉及：x\n#7 不涉及：x\n#8 不涉及：x\n证据不足\nVERDICT: INCOMPLETE", " verdict=INCOMPLETE"},
+		{"verify_missing", "coordinator:verify", "【审计基线】abc123 无\n#1 不涉及：x\n#2 不涉及：x\n#3 涉及：跑了单测\n#4 不涉及：x\n#5 不涉及：x\n#6 不涉及：x\n#7 不涉及：x\n#8 不涉及：x\n看起来没问题", " verdict=MISSING_VERDICT"},
+		{"verify_skipped_redlines", "coordinator:verify", "【审计基线】abc123 无\n#1 不涉及：x\n- #2 涉及：y\n#4 不涉及：x\n#5 不涉及\n#6 不涉及\n#7 不涉及\n#8 不涉及\nVERDICT: PASS", " verdict=PASS redlines=MISSING#3"},
 		{"build_need_approval", "build", "STATUS: NEED_APPROVAL\n需要新增防御检查\n#1 不涉及：x\n#2 不涉及：x\n#3 涉及：跑了单测\n#4 不涉及：x\n#5 不涉及：x\n#6 不涉及：x\n#7 不涉及：x\n#8 不涉及：x\n", " approval=NEED_APPROVAL"},
 		{"build_partial_and_approval", "build", "STATUS: PARTIAL\nSTATUS: NEED_APPROVAL\n说明", " status=PARTIAL approval=NEED_APPROVAL"},
 		{"build_clean", "build", "【完成】已改完\n【红线核查】\n#1 不涉及：x\n#2 不涉及：x\n#3 涉及：跑了单测\n#4 不涉及：x\n#5 不涉及：x\n#6 不涉及：x\n#7 不涉及：x\n#8 不涉及：x\n", ""},
@@ -370,6 +377,8 @@ func TestReceiptGates(t *testing.T) {
 		{"leaf_build_proof", "leaf:build", "【完成】x\n【验证】go test ./... 12 passed 0 failed 0 skipped\n【防御净增】+0/-0", ""},
 		{"leaf_build_lazy", "leaf:build", "【完成】x\n【防御净增】+0/-0", " proof=MISSING:验证"},
 		{"scout_no_map", "scout", "看了一圈", " map=MISSING"},
+		{"leaf_verify_no_redlines", "leaf:verify", "【审计基线】abc123 无\n【发现】无\nVERDICT: PASS", " verdict=PASS"},
+		{"verify_no_baseline", "leaf:verify", "【发现】无\nVERDICT: PASS", " verdict=PASS audit_base=MISSING"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

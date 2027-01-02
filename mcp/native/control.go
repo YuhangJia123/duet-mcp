@@ -154,7 +154,14 @@ func receiptFlags(s jobs.Snapshot) string {
 		if len(miss) > 0 {
 			flags += " proof=MISSING:" + strings.Join(miss, ",")
 		}
-	case s.Mode == "verify" || s.Mode == "build" && !strings.Contains(flags, "status="):
+	case s.Mode == "verify":
+		if !strings.Contains(report, "【审计基线") {
+			flags += " audit_base=MISSING"
+		}
+		if s.Scope == "coordinator" {
+			flags += redlineGaps(report)
+		}
+	case s.Mode == "build" && !strings.Contains(flags, "status="):
 		flags += redlineGaps(report)
 	}
 	return flags
