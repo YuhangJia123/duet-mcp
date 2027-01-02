@@ -54,27 +54,19 @@ type jobDir struct {
 	created time.Time
 }
 
-// listJobDirs returns the numbered job directories, oldest first. A job's
-// creation time comes from known, else from the directory's modification time
-// (directories written before job.json existed).
-func listJobDirs(dir string, known func(id string) (time.Time, bool)) []jobDir {
+// listJobDirs returns the numbered job directories, oldest first, by the
+// creation time created reports; a directory without a job row (written before
+// job.json existed) has none and counts as oldest.
+func listJobDirs(dir string, created func(id string) time.Time) []jobDir {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
 	}
 	var out []jobDir
 	for _, e := range entries {
-		n, ok := jobNumber(e.Name())
-		if !e.IsDir() || !ok {
-			continue
+		if n, ok := jobNumber(e.Name()); ok && e.IsDir() {
+			out = append(out, jobDir{e.Name(), n, created(e.Name())})
 		}
-		t, ok := known(e.Name())
-		if !ok {
-			if info, err := e.Info(); err == nil {
-				t = info.ModTime()
-			}
-		}
-		out = append(out, jobDir{e.Name(), n, t})
 	}
 	sort.Slice(out, func(i, k int) bool {
 		if !out[i].created.Equal(out[k].created) {
@@ -85,25 +77,15 @@ func listJobDirs(dir string, known func(id string) (time.Time, bool)) []jobDir {
 	return out
 }
 
-// ringNumber picks the next job number: numbers cycle through 1..ceiling,
-// starting at from and skipping numbers any directory still holds. When the
-// whole ring is held (a backlog of held jobs), it takes the number after the
-// highest in use so dispatch never blocks.
-func ringNumber(from, ceiling int, used map[int]bool) int {
-	if from < 1 || from > ceiling {
-		from = 1
-	}
+// ringNumber picks the next free job number at or after from, cycling through
+// 1..ceiling; ok is false when every number is held by a directory.
+func ringNumber(from, ceiling int, used map[int]bool) (int, bool) {
 	for k := 0; k < ceiling; k++ {
-		n := (from-1+k)%ceiling + 1
-		if !used[n] {
-			return n
+		if n := (from-1+k)%ceiling + 1; !used[n] {
+			return n, true
 		}
 	}
-	top := ceiling
-	for n := range used {
-		top = max(top, n)
-	}
-	return top + 1
+	return 0, false
 }
 
 func jobNumber(name string) (int, bool) {

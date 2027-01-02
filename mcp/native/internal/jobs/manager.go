@@ -121,6 +121,7 @@ func NewWithHooks(cfg config.Config, runner worker.Runner, hooks LifecycleHooks)
 		hooks:     hooks,
 		jobs:      make(map[string]*job),
 		cwdActive: make(map[string]int),
+		next:      1,
 		rootCtx:   rootCtx,
 		stop:      stop,
 	}
@@ -205,7 +206,10 @@ func (m *Manager) Submit(req Request) (Snapshot, error) {
 	for _, d := range m.jobDirsLocked() {
 		used[d.n] = true
 	}
-	n := ringNumber(m.next, 2*m.cfg.Retention, used)
+	n, ok := ringNumber(m.next, 2*m.cfg.Retention, used)
+	if !ok {
+		return Snapshot{}, fmt.Errorf("all %d job numbers are in use: release or cancel held jobs", 2*m.cfg.Retention)
+	}
 	m.next = n + 1
 	id := fmt.Sprintf("%s-%d", prefix, n)
 	paths := jobPaths(m.cfg.JobsDir, id)
@@ -853,12 +857,11 @@ func (m *Manager) removeJobLocked(id string) {
 
 // jobDirsLocked lists the job directories oldest first.
 func (m *Manager) jobDirsLocked() []jobDir {
-	return listJobDirs(m.cfg.JobsDir, func(id string) (time.Time, bool) {
-		j, ok := m.jobs[id]
-		if !ok {
-			return time.Time{}, false
+	return listJobDirs(m.cfg.JobsDir, func(id string) time.Time {
+		if j, ok := m.jobs[id]; ok {
+			return j.created
 		}
-		return j.created, true
+		return time.Time{}
 	})
 }
 

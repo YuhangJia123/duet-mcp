@@ -9,14 +9,13 @@ import (
 
 func TestRingNumber(t *testing.T) {
 	used := map[int]bool{2: true, 3: true}
-	for _, c := range []struct{ from, want int }{{1, 1}, {2, 4}, {4, 4}, {0, 1}, {7, 1}} {
-		if got := ringNumber(c.from, 6, used); got != c.want {
+	for _, c := range []struct{ from, want int }{{1, 1}, {2, 4}, {4, 4}, {7, 1}} {
+		if got, ok := ringNumber(c.from, 6, used); !ok || got != c.want {
 			t.Errorf("ringNumber(%d) = %d, want %d", c.from, got, c.want)
 		}
 	}
-	full := map[int]bool{1: true, 2: true, 3: true, 9: true}
-	if got := ringNumber(2, 3, full); got != 10 {
-		t.Errorf("full ring = %d, want 10 (after highest in use)", got)
+	if _, ok := ringNumber(2, 3, map[int]bool{1: true, 2: true, 3: true}); ok {
+		t.Error("a full ring must report no free number")
 	}
 }
 

@@ -98,11 +98,14 @@ func TestHoldFlagIsAReviewGate(t *testing.T) {
 
 // Retention never evicts a held job: its downstream still waits on it.
 func TestRetentionKeepsHeldJobs(t *testing.T) {
-	m := testManager(t, &fakeRunner{}, func(c *config.Config) { c.Retention = 1 })
+	m := testManager(t, &fakeRunner{}, func(c *config.Config) { c.Retention = 2 })
 	held, _ := m.Submit(Request{Runner: &fakeRunner{final: "STATUS: PARTIAL"}, Mode: "build", Prompt: "b", Cwd: t.TempDir()})
 	waitState(t, m, held.ID, Held)
-	for i := 0; i < 2; i++ {
-		s, _ := m.Submit(Request{Prompt: "x", Cwd: t.TempDir()})
+	for i := 0; i < 5; i++ { // more runs than the ring (1..4) has numbers
+		s, err := m.Submit(Request{Prompt: "x", Cwd: t.TempDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
 		waitState(t, m, s.ID, Succeeded)
 	}
 	if _, ok := m.Snapshot(held.ID); !ok {
