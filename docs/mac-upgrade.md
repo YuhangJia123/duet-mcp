@@ -22,10 +22,11 @@ node tests/mac-go-smoke.mjs
 Mac Intel 机器把上面命令中的 `arm64` 换成 `amd64`。
 
 `install-mac.sh` 会自动：
-1. 将旧二进制、`mcp_config.json` 与 Skill 目录备份至 `~/.local/share/duet-backups/go.*`；
-2. 原子替换 `~/.local/share/duet/duet`；
-3. 重新生成 `antigravity` 与 `codex` Skill（含 `workers.md` / `handoff.md`）；
-4. 将 `~/.gemini/config/mcp_config.json` 中 `duet.enabledTools` 切换为 `contracts/tools.json` 列出的全部 `duet_*` 工具；
-5. 运行 `duet doctor` 与 `tests/mac-go-smoke.mjs` 握手自检（任意一步失败自动回滚）。
+1. 将旧二进制、`duet.json`、`mcp_config.json` 与 Skill 目录备份至 `~/.local/share/duet-backups/go.*`；
+2. 把 `duet.json` 里 `overrides` 的旧写法（`"provider"`、`"provider/channel"`）改写成 worker 列表 `[["provider", "channel"], ...]`，单写 provider 的展开成它的全部渠道，再跑 `duet doctor` 校验；
+3. 原子替换 `~/.local/share/duet/duet`；
+4. 重新生成 `antigravity` 与 `codex` Skill（含 `workers.md` / `handoff.md`）；
+5. 将 `~/.gemini/config/mcp_config.json` 中 `duet.enabledTools` 切换为 `contracts/tools.json` 列出的全部 `duet_*` 工具；
+6. 运行 `duet doctor` 与 `tests/mac-go-smoke.mjs` 握手自检（任意一步失败自动回滚）。
 
-升级完成后重新加载反重力即可开始使用 Duet（`2×2` 正交模式、`depends_on` DAG 调度、多 API 池与自动会话回收）。
+升级前用 `jq` 核对 `~/.local/share/duet/state/*/jobs/*/job.json` 的 `State` 没有 `running` / `queued`。升级完成后重新加载反重力并新开会话：新 Skill 要求 build / verify 派单写明 `scope`，旧会话不写会被拒。

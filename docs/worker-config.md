@@ -45,17 +45,17 @@ Duet 废除了旧版分散的 `host.json`、`policies.json`、`modules.json`，�
 - `providers.<name>`：
   - `backend`：CLI 后端类型（内置 `"codex"` 与 `"claude"`；未来新增其他 CLI 只需添加 `internal/backends/<name>` 并在 `settings.go` 登记）。
   - `cli`：CLI 可执行文件绝对路径（省略时从 `CODEX_BIN` / `CLAUDE_BIN` 或 `PATH` 查找）。
-  - `home`：该 Worker 专属的独立 Home 目录（必须已存在且为绝对路径；**强烈建议独立于个人桌面端 `~/.codex` / `~/.claude`**，实现 100% 隔离与零误伤自动回收）。
-  - `model`：该 Worker 默认模型。
+  - `home`：该 provider 专属的独立 Home 目录（必须已存在且为绝对路径；**强烈建议独立于个人桌面端 `~/.codex` / `~/.claude`**，实现 100% 隔离与零误伤自动回收）。
+  - `model`：该 provider 默认模型。
   - `effort`：可选默认推理档位（`low` / `medium` / `high` / `xhigh` / `max`）。
   - `max_concurrency`：单通道模式下的并发上限（`1..256`，默认 `4`）；若配置了 `channels`，有效总并发自动等于所有启用渠道的 `max_concurrency` 之和。
-  - `channels`（可选，**Worker 与上游渠道解耦**）：在同一个 Worker 身份（共用 `home`、会话与记忆）下挂接多条上游渠道，**严格按数组先后顺序依次顺延**，每条渠道独立设置：
+  - `channels`（可选，**provider 与上游渠道解耦**，每个 provider + 渠道组合就是一个 worker）：在同一个 provider（共用 `home`、会话与记忆）下挂接多条上游渠道，**严格按数组先后顺序依次顺延**，每条渠道独立设置：
     - `name`：渠道标识（槽位锁目录位于 `state/slots/<provider>__<channel>/`）。
     - `max_concurrency`：该渠道独立并发上限（例如官方 Pro 设 `2`，备用中转 API 设 `50`）。
     - `env` / `unset_env` / `settings_file`：子进程级环境变量注入与清理（直连官方订阅时通过 `unset_env` 清掉 `ANTHROPIC_BASE_URL`/`ANTHROPIC_AUTH_TOKEN` 走 Keychain，备用渠道通过 `env` 或 `settings_file` 注入中转地址与密钥，互不污染 `home/settings.json`）。
     - `require_proxy` / `proxy_lease_file` / `proxy_probe_host`（可选，**严格 Fail-Closed 反向隧道门禁**）：要求该渠道必须经指定 `http(s)://host:port` 代理转发才允许启用。每次领槽与启动前实时校验租约进程存活并经该代理执行 `HTTP CONNECT` 端到端握手（绝不从本机直连探测）；隧道断开或上游代理不可用时立即跳过本渠道顺延至下一渠道；运行期间强制锁死 `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` 与 `NO_PROXY=127.0.0.1,localhost,::1`，断线只报代理拒绝连接、绝不回退直连，并自动顺延切备。
     - `model` / `effort`：可选的按渠道覆盖模型与推理档位。
-    - `cooldown_sec`：遇 429 / 额度耗尽后的自动冷却秒数（默认 `300`，跨客户端持久化到 `state/cooldowns/`）。
+    - `cooldown_sec`：遇 429 / 额度耗尽，或 502/503/504 连续 5 次后的自动冷却秒数（默认 `300`，跨客户端持久化到 `state/cooldowns/`）。
     - `disabled`：设为 `true` 临时停用该渠道。
 
 ### 1.1 多渠道顺序顺延与 CC-Switch 一键导入
@@ -90,7 +90,7 @@ Duet 废除了旧版分散的 `host.json`、`policies.json`、`modules.json`，�
 ```
 
 - **并发溢出顺延**：前 2 个并发任务优先使用第 1 条 `claude-official`，第 3 个并发任务自动顺延占用第 2 条 `relay-api` 槽位。
-- **限流自动冷却与切备**：前序渠道返回 429 / 额度耗尽时自动记入冷却并无缝顺延重跑至下一健康渠道；冷却期结束后自动恢复优先。
+- **限流自动冷却与切备**：前序渠道返回 429 / 额度耗尽（或 502/503/504 连续 5 次）时自动记入冷却并无缝顺延重跑至下一健康渠道；冷却期结束后自动恢复优先。
 - **续接粘滞**：`resume` 同一 `thread_id` 时优先留在上次成功渠道以保留 Prompt Cache，仅当原渠道冷却时自动切换。
 - **从 CC-Switch 只读导入**：
   ```sh
@@ -113,7 +113,7 @@ Duet 废除了旧版分散的 `host.json`、`policies.json`、`modules.json`，�
 
 ### 按角色配推理强度（`effort`）与 leaf 轮数上限
 
-`providers` 只决定用哪个 worker；推理强度按角色单独配，键为 `scope:mode`、`scope` 或 `mode`，越具体越优先：
+`overrides` 只决定用哪些 worker；推理强度按角色单独配，键为 `scope:mode`、`scope` 或 `mode`，越具体越优先：
 
 ```json
 "effort": { "scout": "medium", "leaf:build": "low", "coordinator:build": "medium", "verify": "high" },

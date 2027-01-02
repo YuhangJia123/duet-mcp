@@ -6,14 +6,14 @@
 D="$HOME/.local/bin/duet"
 ```
 
-## 1. 统一入口与 `2×2` 正交分工
+## 1. 统一入口：三模式 × 两层级
 
 反重力和选用 MCP 的 Codex 统一通过中立工具 `duet_*` 派发任务：
 
-- **`mode`**：`build`（构建、修改、联调与验证） \| `verify`（严格只读核查与独立审计，末行必出 `VERDICT: PASS|FAIL|INCOMPLETE`）。
-- **`scope`**：`coordinator`（总包，默认 1800 秒，可再派 `leaf`，持久会话 + 空闲自动回收） \| `leaf`（叶子，默认 300 秒，用完即焚，物理禁止再转派；简单明确小活主聊天可直接派 `leaf` 自动退化为 1 层）。
+- **`mode`**：`build`（构建、修改、联调与验证） \| `verify`（严格只读核查与独立审计，首段【审计基线】、末行必出 `VERDICT: PASS|FAIL|INCOMPLETE`） \| `scout`（只读侦察，只交现场地图，固定 `leaf`）。
+- **`scope`**（build / verify 必写，不写报错）：`coordinator`（总包，默认 1800 秒，可再派 `leaf`，持久会话 + 空闲自动回收） \| `leaf`（叶子，默认 300 秒，用完即焚，物理禁止再转派；简单明确小活主聊天可直接派 `leaf` 自动退化为 1 层）。
 - **DAG 依赖 (`depends_on`)**：提交任务时可传入前置任务 ID 数组；前置未全部成功前任务保持排队且**不占 API 槽位**；前置全部成功后立刻自动真并行启动；任一前置失败、超时或被取消，下游自动级联取消。
-- **CC-Switch 多 API 并发池**：唯一配置源为 `~/.local/share/duet/duet.json`，所有客户端共享 `state/slots/<provider>/` 槽位池，并发完全由各 Provider 的真实 `max_concurrency`、同目录可写互斥和 `depends_on` 决定（不再有人为的每单 `3` 并发上限）。
+- **CC-Switch 多 API 并发池**：唯一配置源为 `~/.local/share/duet/duet.json`，所有客户端共享槽位池；一个 worker 是一个 `["provider", "channel"]`，`overrides` 按优先级列出 worker，限流或上游不可用时顺着列表切换。并发由各渠道的 `max_concurrency`、同目录可写互斥和 `depends_on` 决定。
 
 总包（`coordinator`）通过 `duet_tasks.duet_run` 派发 `leaf`、通过 `duet_tasks.listen` 等待子任务、通过 `duet_tasks.work_log` 记账与恢复票据。主聊天用 `duet_summary(job,uid,section="work",since=0)` 查工作日志，续读传返回的 `cursor`。
 
@@ -21,7 +21,7 @@ D="$HOME/.local/bin/duet"
 
 ### 后台监听与时间预算
 
-按派工返回的完整票据执行 `"$D" listen TICKET`。监听中断先查原服务（`duet_list` / `duet_watch`），勿重复派工。
+按派工返回的完整票据执行 `"$D" listen TICKET`；任务运行满 3 分钟、之后每 15 分钟，listen 提前返回 `PATROL` 巡检摘要，核对无偏离后对同一票据继续 listen。监听中断先查原服务（`duet_list` / `duet_watch`），勿重复派工。
 
 ### 时间管理
 
@@ -31,7 +31,8 @@ D="$HOME/.local/bin/duet"
 
 `duet_steer` 返回的 `steer_sent` 代表已入队，`steer_hook` 代表钩子已读取。查结果先看 `duet_summary` 顶部标牌：
 - `verify` 任务必核对 `verdict=PASS|FAIL|INCOMPLETE`（若显示 `verdict=MISSING_VERDICT` 视为未合规）；
-- `build` 任务若显示 `approval=NEED_APPROVAL`，代表 Worker 按防线 D 停手报批计划外防御性代码，需主协调者逐项审批后再决定放行或驳回。
+- `build` 任务若显示 `approval=NEED_APPROVAL`，代表 Worker 按防线 D 停手报批计划外防御性代码，需主协调者逐项审批后再决定放行或驳回；
+- 其余标牌：`status=PARTIAL|FAILED`、`redlines=MISSING`（总包缺红线核查）、`proof=MISSING`（build 叶子缺验证或防御净增）、`map=MISSING`（scout 缺现场地图）、`audit_base=MISSING`（审计缺基线）、`readonly=` / `writes=VIOLATED`（越权写入）。未过门禁的任务挂起（held），下游不启动。
 
 ## 2. 准备并行写入
 
