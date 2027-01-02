@@ -13,14 +13,14 @@
 leaf 尺度：1 件事、1～2 个源码文件（测试另算）、1 条验收命令；方案必须已定，未定先由派单方定或先派 scout，不让 build 边想边写。
 
 派单逻辑（两层相同，目标最大并行）：
-1. 一次派出整张 DAG：depends_on 标真依赖，前置成功即自动启动下游（等待不占 API 槽，上游失败级联取消），不逐波手动派。「成功」只认过了交付门禁的交付：build 首行 STATUS: PARTIAL/FAILED、任一行 STATUS: NEED_APPROVAL、或 verify 结论非 VERDICT: PASS，引擎停在 held（挂起），下游继续排队，不启动也不级联取消。
+1. 一次派出整张 DAG：depends_on 标真依赖，前置成功即自动启动下游（等待不占 API 槽，上游失败级联取消），不逐波手动派。审计入图：每条线写成 build → verify（verify depends_on 该 build），下游 depends_on 同时列该 build 与 verify（context_from 接 build 交付），审计非 PASS 即挂起，只停这条线的下游，其余线照跑；多路审计时多个 verify 并列，下游全部依赖。「成功」只认过了交付门禁的交付：build 首行 STATUS: PARTIAL/FAILED、任一行 STATUS: NEED_APPROVAL、或 verify 结论非 VERDICT: PASS，引擎停在 held（挂起），下游继续排队，不启动也不级联取消。
 2. 串行只给真依赖：要用前一张的结果或接口才连 depends_on；锁共享接口的串行头尽量短，冻结后立即铺开。
 3. 交付接力：下游写 context_from=[{job,uid}]（前序未结束须同时写进 depends_on），引擎启动时注入交付原文，派单方不转述；scout 半途被停也要接力。verify 一律冷启动，不接收前序交付。
 4. 决策点即挂起点：需复核的节点加 hold=true（交付过门禁也先挂起），连同下游一次派出，不切断 DAG。复核先核「做了没有」（施工单与补充要求逐项落地、先验收后提交），通过 duet_release 放行；否决 duet_cancel 级联取消并另派续做单（context_from 接力）。只有下游内容本身要等决策才能写（看 scout 才能定接口、需用户审批）时才切开：先派到决策点，决策后派后半张。
 5. 同仓库并行写：build 用 writes 声明路径，不重叠的同 cwd 同时跑，重叠的自动排队，不填则独占 cwd。并行 build 只跑不触及他人 writes 的自测；用到别人在改的代码的测试推迟到合流节点（全部写任务结束后）统一跑完并做分层实测，失败再派单修。不为测试而串行或拆 worktree。
 6. effort 默认取 duet.json 角色表（scout medium、leaf build low、总包 medium、verify high）；单张可覆盖，只在改核心算法或不变量时调高，派单越清楚越可调低。
 7. 只读靠 git 与权限、不靠沙箱（沙箱可按 provider 关闭）：scout、verify 与只读任务开工前后各拍一次 git 快照，改动项目文件标 readonly=VIOLATED 并列文件，该 verify 作废须重派；同目录有 build 在跑或非 git 仓库标 readonly=UNCHECKED（非仓库先 git init）。断线先核对任务列表、UID 与现场，严禁盲目重派。
-8. 滚动整理与账本：各线互不等待，哪条线挂起或结束只整理哪条线；主聊天用 duet_ledger（总包用 work_log）做外部记忆，每线一个 key，交回当场 put（brief 一句摘要 + text 证据与下一步）并在 jobs 结清；summary 只显示摘要层（置顶 goal、各线 brief、「待入账」全部未结清的结束或挂起任务），不靠对话记忆。到点（summary 提示距上次整理已满阈值，或合流、新需求）读全貌全量整理、重排 DAG，并记一条 kind=整理；上下文压缩后先读 summary。读交付先看 duet_summary 标牌与关键段，不整份拉原文进上下文。
+8. 滚动整理与账本：各线互不等待，哪条线挂起或结束只整理哪条线；主聊天用 duet_ledger（总包用 work_log）做外部记忆，每线一个 key，交回当场 put（brief 一句摘要 + text 证据与下一步）并在 jobs 结清；summary 只显示摘要层（置顶 goal、各线 brief、「待入账」全部未结清的结束或挂起任务），不靠对话记忆。到点（summary 提示距上次整理已满阈值，或合流、新需求）读全貌全量整理、重排 DAG，并记一条 kind=整理；上下文压缩后先读 summary 与计划文档。读交付先看 duet_summary 标牌与关键段，不整份拉原文进上下文。
 
 补丁熔断（防打地鼠）：同一目标 verify 连续 2 轮 FAIL 且每轮都是新反例，上一级（leaf 由总包，总包由主聊天）先停派修补单做架构复盘：①是否同一类问题；②门控是否在列「哪些不行」的黑名单；③改成白名单或完整来源契约（只认正确流程产出，其余走保守路径）能否让整类反例不成立；④补丁与防御净增是否逐轮上涨。结论写进账本或计划：零散缺陷写明理由继续修；架构问题按 3.2.1 重定契约，先派 scout 摸清门控与调用方再切单，旧补丁按删一半原则清掉；需改共享接口的总包以 STATUS: NEED_APPROVAL 交回。确证别无架构解法而必须保留的补丁，依次过三审：派单方写前反补丁复核 → 功能域 verify → 宪法架构 verify。
 

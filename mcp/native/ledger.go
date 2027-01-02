@@ -156,12 +156,12 @@ func (n *notebook) brief(header string, every int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s total=%d since_review=%d", header, len(n.entries), since)
 	if since >= every {
-		fmt.Fprintf(&b, " ⚠ 距上次整理已 %d 条：读全貌、对照 goal 做全量整理，记一条 kind=整理", since)
+		fmt.Fprintf(&b, " ⚠ 距上次整理已 %d 条：读全貌、对照 goal 与计划文档做全量整理，记一条 kind=整理", since)
 	}
 	if g, ok := latest[goalKey]; ok {
 		fmt.Fprintf(&b, "\n目标 【%s】 %s", g.Brief, oneLine(g.Text, 300))
 	} else {
-		b.WriteString("\n目标 未记录：先 put key=goal（目的、指标、基线、验收口径）")
+		b.WriteString("\n目标 未记录：先定计划文档，再 put key=goal（目标一句 + 文档路径）")
 	}
 	closed := 0
 	for _, k := range order {
