@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -115,10 +114,6 @@ func NewWithHooks(cfg config.Config, runner worker.Runner, hooks LifecycleHooks)
 	if err := os.MkdirAll(cfg.JobsDir, 0700); err != nil {
 		return nil, fmt.Errorf("create jobs directory %s: %w", cfg.JobsDir, err)
 	}
-	next, err := scanNext(cfg.JobsDir)
-	if err != nil {
-		return nil, fmt.Errorf("scan jobs directory %s: %w", cfg.JobsDir, err)
-	}
 	rootCtx, stop := context.WithCancel(context.Background())
 	m := &Manager{
 		cfg:       cfg,
@@ -126,7 +121,6 @@ func NewWithHooks(cfg config.Config, runner worker.Runner, hooks LifecycleHooks)
 		hooks:     hooks,
 		jobs:      make(map[string]*job),
 		cwdActive: make(map[string]int),
-		next:      next,
 		rootCtx:   rootCtx,
 		stop:      stop,
 	}
@@ -137,6 +131,9 @@ func NewWithHooks(cfg config.Config, runner worker.Runner, hooks LifecycleHooks)
 		m.mu.Unlock()
 		stop()
 		return nil, fmt.Errorf("load job table %s: %w", cfg.JobsDir, err)
+	}
+	if dirs := m.jobDirsLocked(); len(dirs) > 0 {
+		m.next = dirs[len(dirs)-1].n + 1 // resume the ring after the newest job
 	}
 	remove := m.pruneLocked()
 	m.mu.Unlock()
@@ -204,8 +201,13 @@ func (m *Manager) Submit(req Request) (Snapshot, error) {
 			deps = append(deps, depID)
 		}
 	}
-	id := fmt.Sprintf("%s-%d", prefix, m.next)
-	m.next++
+	used := map[int]bool{}
+	for _, d := range m.jobDirsLocked() {
+		used[d.n] = true
+	}
+	n := ringNumber(m.next, 2*m.cfg.Retention, used)
+	m.next = n + 1
+	id := fmt.Sprintf("%s-%d", prefix, n)
 	paths := jobPaths(m.cfg.JobsDir, id)
 	if err := os.MkdirAll(paths.Dir, 0700); err != nil {
 		return Snapshot{}, fmt.Errorf("create job directory: %w", err)
@@ -846,30 +848,24 @@ func (m *Manager) removeJobLocked(id string) {
 	}
 }
 
+// Job numbers cycle through 1..2×retention (ringNumber), so a number says
+// nothing about age: retention removes the oldest directories by creation time.
+
+// jobDirsLocked lists the job directories oldest first.
+func (m *Manager) jobDirsLocked() []jobDir {
+	return listJobDirs(m.cfg.JobsDir, func(id string) (time.Time, bool) {
+		j, ok := m.jobs[id]
+		if !ok {
+			return time.Time{}, false
+		}
+		return j.created, true
+	})
+}
+
 // pruneLocked applies the retention limit to the jobs directory. Active jobs
 // are never removed, even if that leaves more than the configured count.
 func (m *Manager) pruneLocked() []Evicted {
-	entries, err := os.ReadDir(m.cfg.JobsDir)
-	if err != nil {
-		return nil
-	}
-	type item struct {
-		id string
-		n  int
-	}
-	var items []item
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		n, ok := jobNumber(e.Name())
-		if !ok {
-			continue
-		}
-		items = append(items, item{e.Name(), n})
-	}
-	sort.Slice(items, func(i, j int) bool { return items[i].n < items[j].n })
-
+	items := m.jobDirsLocked()
 	var remove []Evicted
 	for len(items) > m.cfg.Retention {
 		it := items[0]

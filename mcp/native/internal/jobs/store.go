@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -46,23 +47,63 @@ func fileSize(path string) int64 {
 	return info.Size()
 }
 
-// scanNext finds the highest existing cx-N directory so a restart never
-// overwrites a previous job.
-func scanNext(dir string) (int, error) {
+// jobDir is one numbered job directory and when it was created.
+type jobDir struct {
+	id      string
+	n       int
+	created time.Time
+}
+
+// listJobDirs returns the numbered job directories, oldest first. A job's
+// creation time comes from known, else from the directory's modification time
+// (directories written before job.json existed).
+func listJobDirs(dir string, known func(id string) (time.Time, bool)) []jobDir {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return 0, err
+		return nil
 	}
-	max := 0
+	var out []jobDir
 	for _, e := range entries {
-		if !e.IsDir() {
+		n, ok := jobNumber(e.Name())
+		if !e.IsDir() || !ok {
 			continue
 		}
-		if n, ok := jobNumber(e.Name()); ok && n > max {
-			max = n
+		t, ok := known(e.Name())
+		if !ok {
+			if info, err := e.Info(); err == nil {
+				t = info.ModTime()
+			}
+		}
+		out = append(out, jobDir{e.Name(), n, t})
+	}
+	sort.Slice(out, func(i, k int) bool {
+		if !out[i].created.Equal(out[k].created) {
+			return out[i].created.Before(out[k].created)
+		}
+		return out[i].n < out[k].n
+	})
+	return out
+}
+
+// ringNumber picks the next job number: numbers cycle through 1..ceiling,
+// starting at from and skipping numbers any directory still holds. When the
+// whole ring is held (a backlog of held jobs), it takes the number after the
+// highest in use so dispatch never blocks.
+func ringNumber(from, ceiling int, used map[int]bool) int {
+	if from < 1 || from > ceiling {
+		from = 1
+	}
+	for k := 0; k < ceiling; k++ {
+		n := (from-1+k)%ceiling + 1
+		if !used[n] {
+			return n
 		}
 	}
-	return max + 1, nil
+	top := ceiling
+	for n := range used {
+		top = max(top, n)
+	}
+	return top + 1
 }
 
 func jobNumber(name string) (int, bool) {
