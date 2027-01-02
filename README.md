@@ -2,192 +2,225 @@
 
 # 🎭 Duet MCP
 
-**让多个 AI 按清晰的层级与依赖分工协作，最后在一个聊天窗口里交付经过独立审计与实测验真的结果。**
+**一个聊天窗口指挥多个 AI：按 DAG 并行分工，交付前经过独立审计与实测验真。**
 
 [![Go](https://img.shields.io/badge/Go-1.25%2B-00ADD8?style=flat-square&logo=go&logoColor=white)](mcp/native/go.mod)
 [![Backends](https://img.shields.io/badge/Backends-Codex%20%7C%20Claude%20Code-6E56CF?style=flat-square)](docs/worker-config.md)
-[![Clients](https://img.shields.io/badge/Clients-Antigravity%20%7C%20Codex%20%7C%20Claude%20Code-111827?style=flat-square)](#-一句话安装直接发给-ai)
+[![Clients](https://img.shields.io/badge/Clients-Antigravity%20%7C%20Codex%20%7C%20Claude%20Code-111827?style=flat-square)](#-安装)
 [![License](https://img.shields.io/badge/License-MIT-22C55E?style=flat-square)](mcp/native/LICENSE)
 
-[一句话安装（发给 AI）](#-一句话安装直接发给-ai) · [怎么使用](#-怎么使用) · [配置与多 API 池](#-配置-worker多-api-池与环境duetjson) · [四层架构](#-四层架构) · [进阶文档](#-进阶文档)
+[安装](#-安装) · [使用](#-使用) · [配置](#%EF%B8%8F-配置) · [工作流与门禁](#-工作流与门禁) · [架构](#-架构) · [文档](#-文档)
 
 </div>
 
 ---
 
-## 🤖 一句话安装（直接发给 AI）
+## ✨ 它是什么
 
-> **Duet 本身只提供「规则 Skill + MCP 调度框架」**，底层的 Worker（Codex / Claude Code / CC-Switch 多 API 池）和本机环境（CPU / GPU / Conda）按你的机器灵活挂载。
+Duet 由两部分组成：
 
-不需要自己敲命令，直接把下面**一句话**复制发给你的 AI，它会自动探测你的本机环境、跟你确认要接的 Worker 与算力配置，再完成安装、配置和验活：
+- **一份 Skill**：告诉主聊天怎么拆任务、怎么派、怎么审；
+- **一个 MCP 调度服务**：真正去启动 Codex / Claude Code 干活，管排队、并发、依赖、超时和回收。
 
-### 安装到 Antigravity（反重力 · macOS / Linux）
+你只和主聊天说话。它把活拆成一张任务图（DAG），派给后台的 worker 并行去做，每条线做完自动接上独立审计，过了门禁才往下走。
+
+---
+
+## 📦 安装
+
+最省事的方式：把对应的一句话发给你的 AI，它会先只读检查你的环境、跟你确认配置，再安装并验活。
+
+**Antigravity（macOS / Linux）**
 
 ```text
-请帮我安装并配置 Duet MCP（https://github.com/YuhangJia123/duet-mcp）：先只读检查我本机的 Go 1.25+、已安装的 CLI（Codex / Claude Code）、CC-Switch 渠道以及 CPU/GPU/Conda 环境，跟我确认要用哪个 Worker、模型、并发上限和是否开启 GPU 后，再运行仓库的 install.sh（curl -fsSL https://raw.githubusercontent.com/YuhangJia123/duet-mcp/main/install.sh | sh）安装程序与 Skill，按我的确认写好 ~/.local/share/duet/duet.json（多 API 渠道使用独立隔离目录，不碰桌面端配置），最后运行 duet doctor 和一次最小只读测试验收并向我汇报。
+请帮我安装并配置 Duet MCP（https://github.com/YuhangJia123/duet-mcp）：先只读检查我本机的 Go 1.25+、已安装的 CLI（Codex / Claude Code）、CC-Switch 渠道以及 CPU/GPU/Conda 环境，跟我确认要用哪些 provider、渠道、模型、并发上限和是否开启 GPU 后，再运行仓库的 install.sh（curl -fsSL https://raw.githubusercontent.com/YuhangJia123/duet-mcp/main/install.sh | sh）安装程序与 Skill，按我的确认写好 ~/.local/share/duet/duet.json（独立 home 目录，不碰桌面端配置），最后运行 duet doctor 和一次最小只读测试验收并向我汇报。
 ```
 
-> 装完后**重新加载一次 Antigravity** 即可生效；不会覆盖已有的其他 MCP 服务，也不会动你的桌面端 `~/.codex` / `~/.claude`。
-
-### 安装到 Codex（同一份 MCP Skill）
-
-Duet 只维护一份基于 MCP 的 Skill，Codex 与 Antigravity 共用；宿主差异（工具调用方式、后台监听命令）由安装的 AI 按「工具接入」一节自行适配。
+**Codex**（和 Antigravity 共用同一份 Skill）
 
 ```text
-请帮我为 Codex 安装 Duet MCP（https://github.com/YuhangJia123/duet-mcp）：先按上面同样的只读检查与确认流程运行仓库的 install.sh 装好 duet 程序和 ~/.local/share/duet/duet.json，再按仓库 docs/worker-config.md 第 2 节用 duet skill 生成 ~/.codex/skills/duet/SKILL.md（把「工具接入」一节按 Codex 的实际工具名适配）、复制 references，并在 ~/.codex/config.toml 添加 mcp_servers.duet（args = ["serve", "codex"]），最后运行 duet doctor 并让 Codex 调一次 duet_list 验收。
+请帮我为 Codex 安装 Duet MCP（https://github.com/YuhangJia123/duet-mcp）：先按同样的只读检查与确认流程运行仓库的 install.sh 装好 duet 程序和 ~/.local/share/duet/duet.json，再按仓库 docs/worker-config.md 第 2 节用 duet skill 生成 ~/.codex/skills/duet/SKILL.md（把「工具接入」一节按 Codex 的实际工具名适配）、复制 references，并在 ~/.codex/config.toml 添加 mcp_servers.duet（args = ["serve", "codex"]），最后运行 duet doctor 并让 Codex 调一次 duet_list 验收。
 ```
 
-### 安装到 Claude Code
-
-先按上面任一方式装好 `~/.local/share/duet/duet.json`，再运行：
+**Claude Code**（先用上面任一方式装好 `duet.json`）
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/YuhangJia123/duet-mcp/main/install.sh | sh -s claude
 ```
 
-它把 Skill 装到 `~/.claude/skills/duet`（工具接入段已按 Claude Code 适配），并在用户级注册 MCP `duet serve claude`。Claude 派出的任务用哪个 worker，由 `duet.json` 的 `overrides` 里以 `claude` 为键的一项决定（优先于按模式的覆盖），例如 `"claude": "codexworker"`。
-
-<details>
-<summary><b>如果你想自己手动在终端安装（展开查看命令）</b></summary>
-
-- **Antigravity**：
-  ```sh
-  curl -fsSL https://raw.githubusercontent.com/YuhangJia123/duet-mcp/main/install.sh | sh
-  ```
-- **Codex**：先运行上面同一条命令，再按 [docs/worker-config.md](docs/worker-config.md) 第 2 节接入 Codex 的 MCP 与 Skill。
-
-</details>
+装完重新加载客户端、新开一个会话即可。安装不会覆盖你的其他 MCP，也不会动桌面端的 `~/.codex` / `~/.claude`。已有安装的升级见 [docs/mac-upgrade.md](docs/mac-upgrade.md)。
 
 ---
 
-## 🚀 怎么使用
+## 🚀 使用
 
-装好并重新加载客户端后，不需要记任何复杂参数，直接用自然语言指挥即可。
+**先验证接通**：新开对话说「用 Duet 的 `duet_list` 查一下任务列表，先别新建任务」，返回列表（`(no jobs)` 也算）就通了。
 
-### 第 1 步：验证接通
+**然后直接说人话**：
 
-在项目里新开一个对话，直接说：
-
-> 用 Duet 的 `duet_list` 查一下当前任务列表，先不要新建任务。
-
-能返回列表（`(no jobs)` 也算正常）就说明已经接通。
-
-### 第 2 步：按场景直接说话
-
-Duet 内置**三模式 × 两层级分工**（`mode`: `build` 写代码 / `verify` 只读审计 / `scout` 只读侦察 × `scope`: `coordinator` 总包 / `leaf` 叶子；只读由 git 前后快照校验，不依赖沙箱）和原生 **`depends_on` 拓扑依赖**：
-
-| 你想做什么 | 直接对 AI 这样说 | 底层自动怎么跑 |
+| 你想做什么 | 这样说 | Duet 怎么跑 |
 | :--- | :--- | :--- |
-| **简单小活（1 层直派）** | `用 Duet 派一个只读叶子任务，找出这个仓库的测试命令和入口文件，先别改代码。` | 直接派 `mode=verify, scope=leaf`（用完即焚，不套总包） |
-| **复杂模块（2 层总包分包）** | `用 Duet 给这个大模块派一个总包，先看清代码再按目录拆分并行修改，联调测试全绿后交付。` | `mode=build, scope=coordinator`，总包自行拆 `leaf` 并联调 |
-| **先串行锁接口，再并行开发** | `用 Duet 先串行定好共享接口契约，再通过 depends_on 并行推进模块 A 和模块 B，最后统一跑独立只读审计。` | 前置未完下游阻塞且**不占 API 槽**；前置一完成立刻自动并行解锁 |
-| **先侦察再施工（省掉冷启动白读）** | `用 Duet 先派一个 scout 侦察，查清要改的函数、行号和验收命令；结束后把它的结果用 context_from 交给 build 叶子去改。` | `mode=scout`（只读、固定 leaf、只交现场地图）；build 单按 `context_from=[{job,uid}]` 由服务端注入侦察原文，主聊天不转述，verify 仍冷启动 |
-| **独立只读审计** | `用 Duet 对刚才的改动跑独立只读审计，检查有没有回归和防御性代码膨胀，最后给出 VERDICT。` | `mode=verify` 只读沙箱，回执顶部自动校验 `verdict=PASS\|FAIL\|INCOMPLETE` |
-| **在途补充 / 加时 / 断线续查** | `给正在跑的任务补充要求：顺便补空输入单测` / `再加 30 分钟` / `先查上次任务还在不在，别重派` | 自动走 `duet_steer`、`duet_time`、`duet_list` / `duet_watch` |
+| 小活直接做 | 「派个叶子找出这个仓库的测试命令和入口文件，先别改代码」 | 一张 `leaf`，做完即焚 |
+| 大模块交给总包 | 「给这个模块派个总包，看清代码后拆开并行改，测试全绿再交」 | 一个 `coordinator`，自己拆叶子、合流 |
+| 先锁接口再并行 | 「先定好共享接口，再并行做 A 和 B，最后统一审计」 | `depends_on` 串起来，接口定好后自动并行 |
+| 先侦察再施工 | 「先派 scout 查清要改的函数、行号和验收命令，再交给 build 去改」 | scout 的现场地图经 `context_from` 原样接给 build |
+| 边做边审 | 「A、B 两条线都写成 build → verify，没过审的线先停，别的照跑」 | 审计入图，非 PASS 只挂起这一条线 |
+| 途中调整 | 「给正在跑的任务补一句：顺便补空输入单测」/「再加 30 分钟」 | `duet_steer` / `duet_time` |
 
-### 第 3 步：想改配置或排查时（也可以直接让 AI 帮你做）
-
-- **查环境与渠道状态**：让 AI 或在终端跑 `~/.local/bin/duet doctor`
-- **查看/手动触发过期会话回收**：`~/.local/bin/duet retention antigravity`（加 `--apply` 立即清理；平时所有任务空闲后会自动回收）
-- **修改 `duet.json` 后生效**：`pkill -TERM -f "duet resident"`（下次派单自动按新配置拉起）
+**排查时**：`~/.local/bin/duet doctor` 看环境与渠道；改完 `duet.json` 后 `pkill -TERM -f "duet resident"`，下次派单自动按新配置启动。
 
 ---
 
-## ⚙️ 配置 Worker、多 API 池与环境（`duet.json`）
+## ⚙️ 配置
 
-全系统只有唯一配置文件 **`~/.local/share/duet/duet.json`**。换模型、调并发上限、切 CLI，或者通过 CC-Switch 接入多个 API 池，**都只需要改这一份 JSON，完全不需要改代码**。
+全部配置只有一个文件：`~/.local/share/duet/duet.json`。
 
-### 1. 常见用法：单 CLI 开箱配置
+### 三个概念
 
-只装了一种 CLI（例如 Codex 或 Claude Code）时，只需配置一个 Provider，所有 `build` / `verify` 任务默认共用它：
+| 概念 | 是什么 | 例子 |
+| :--- | :--- | :--- |
+| **provider** | 一个 CLI 的配置：后端、程序路径、独立 home、模型 | `codex`、`claude` |
+| **channel** | provider 下的一条上游 API 渠道，各有并发上限 | `omni-mac`、`claude-official`、`relay` |
+| **worker** | `[provider, channel]` 组合，任务真正跑在它上面 | `["codex", "omni-mac"]` |
+
+### 最小配置
+
+只有一个 CLI、一个账号时，一个 provider 就够了，所有任务都走它：
 
 ```json
 {
   "providers": {
-    "primary": {
+    "codex": {
       "backend": "codex",
       "cli": "/absolute/path/to/codex",
-      "home": "/Users/<your-user>/.local/share/duet/homes/primary",
+      "home": "/Users/<you>/.local/share/duet/homes/codex",
       "model": "<your-model>",
-      "effort": "high",
       "max_concurrency": 16
     }
   },
-  "default_provider": "primary",
-  "coordinator_keep": 200
+  "default_provider": "codex"
 }
 ```
 
-### 2. 可选进阶：多 API 池或按模式分流（`overrides`）
+### 多渠道与按角色分流
 
-如果你用 CC-Switch 挂了多个 API 渠道，或者同时装了多种 CLI（支持 `"codex"` / `"claude"`），可以在 `providers` 里并列声明多个渠道，再按需用 `overrides` 按 `mode`（`build` / `verify`）、`scope`（`coordinator` / `leaf`）或 `scope:mode` 灵活分流：
+给 provider 挂多条 `channels`，再用 `overrides` 按优先级列出每类任务用哪些 worker：
 
 ```json
 {
   "providers": {
-    "pool-a": {
-      "backend": "codex",
-      "cli": "/absolute/path/to/codex",
-      "home": "/Users/<your-user>/.local/share/duet/homes/pool-a",
-      "max_concurrency": 32
-    },
-    "pool-b": {
+    "claude": {
       "backend": "claude",
       "cli": "/absolute/path/to/claude",
-      "home": "/Users/<your-user>/.local/share/duet/homes/pool-b",
+      "home": "/Users/<you>/.local/share/duet/homes/claude",
       "channels": [
         { "name": "official", "max_concurrency": 2 },
         { "name": "relay", "max_concurrency": 25, "env": { "ANTHROPIC_BASE_URL": "https://relay.example" } }
       ]
-    }
+    },
+    "codex": { "backend": "codex", "cli": "/absolute/path/to/codex", "home": "/Users/<you>/.local/share/duet/homes/codex" }
   },
-  "default_provider": "pool-a",
+  "default_provider": "codex",
   "overrides": {
-    "build": [["pool-b", "official"], ["pool-b", "relay"], ["pool-a"]],
-    "verify": [["pool-b", "relay"]]
-  },
-  "coordinator_keep": 200
+    "build":  [["claude", "official"], ["claude", "relay"], ["codex"]],
+    "verify": [["codex"]],
+    "antigravity": [["codex"]]
+  }
 }
 ```
 
-- **worker = [provider, channel]**：`overrides` 的值是按优先级排好的 worker 列表，每个 worker 写成 `["provider", "channel"]`；没有 `channels` 的 provider 写成 `["provider"]`，其余写法一律报错。任务从第一个有空位的 worker 开始，遇限流（429）或上游不可用（502/503/504）就冷却它、顺着换到下一个，可跨 CLI（例如 Claude 官方满了换 Codex）；续跑的会话只在原 provider 的 worker 里换；
-- **`home` 隔离**：建议每个 Worker 使用独立 Home 目录，绝不混用个人桌面端 `~/.codex` / `~/.claude`，保证自动回收零误伤；
-- **`channels` 顺序顺延与限流切备**：同一个 Worker 下可挂载多条上游渠道（如第 1 条官方 Pro 订阅 `max_concurrency: 2`、第 2 条第三方中转 API `max_concurrency: 50`），共用同一个 `home` 与会话，按数组顺序依次顺延领槽、遇 429/额度耗尽自动冷却切备，并支持 `duet cc-switch list` / `duet cc-switch import <provider> --apply` 从 CC-Switch 只读导入；
-- **CPU / GPU 与 Conda**：默认纯 CPU 零依赖运行；如需实卡测试或环境发现，在 `duet.json` 中按需补充 `gpu`（GPU 授权配置）和 `conda`（绝对路径）即可。详见 [配置与多 API 池指南](docs/worker-config.md)。
+- **键**：`mode`（`build` / `verify` / `scout`）、`scope`（`coordinator` / `leaf`）、`scope:mode`，或客户端名（`claude` / `antigravity` / `codex`，优先级最高）。没命中就走 `default_provider` 的全部渠道。
+- **值**：worker 列表，每项写 `["provider", "channel"]`；没挂渠道的 provider 写 `["provider"]`。别的写法一律报错。
+- **切换**：从第一个有空位的 worker 开始。遇 429 / 额度耗尽立即冷却、换下一个；遇 502/503/504 先原地重试，满 5 次再换。可以跨 CLI，例如 Claude 官方满了换 Codex。续跑的会话留在原 provider 里换渠道。
+- **CC-Switch 导入**：`duet cc-switch list`、`duet cc-switch import <provider> --apply`，只读导入渠道。
+
+推理强度（`effort`）按角色配、GPU 授权、Conda、同目录并行写、无沙箱机器等，见 [配置指南](docs/worker-config.md)。
 
 ---
 
-## 🧭 四层架构
+## 🧭 工作流与门禁
+
+### 分工
+
+| | `build`（写代码） | `verify`（只读审计） | `scout`（只读侦察） |
+| :--- | :--- | :--- | :--- |
+| **`coordinator` 总包** | 负责一个逻辑域：能自己写就写，需要时拆叶子，合流收口 | 多路审计的汇总 | — |
+| **`leaf` 叶子** | 一件事、1～2 个源码文件、一条验收命令 | 窄范围取证 | 画现场地图（文件、符号、行号、验收命令） |
+
+- build / verify 派单必须写明 `scope`，不写直接报错；最多两层，叶子不能再派。
+- 总包额度约 3～5 波、≤8 张叶子、30 分钟，超出就按依赖重新切分。
+- 主聊天和总包都按速度决定自己写还是派：简单的直接写，不为派而派。
+
+### DAG 调度
+
+- **一次派出整张图**：`depends_on` 只标真依赖，前置过了门禁就自动启动下游；前置失败，下游级联取消。
+- **审计入图**：每条线写成 build → verify，下游同时依赖两者。审计非 PASS 只停这条线，其余照跑。
+- **交付接力**：下游用 `context_from` 直接拿前序交付原文，主聊天不转述；verify 一律冷启动。
+- **决策点挂起**：需要人看的节点加 `hold=true`，复核后 `duet_release` 放行或 `duet_cancel` 否决。
+- **同仓库并行写**：build 用 `writes` 声明路径，不重叠的同时跑，重叠的自动排队。
+- **定时巡检**：任务跑满 3 分钟、之后每 15 分钟，监听自动返回一次摘要，偏离施工单当场纠正。
+
+### 交付门禁
+
+`duet_summary` 顶部会自动标出问题，未过门禁的任务停在 held，下游不启动：
+
+| 标牌 | 含义 |
+| :--- | :--- |
+| `verdict=PASS / FAIL / INCOMPLETE` | 审计结论，非 PASS 即挂起 |
+| `status=PARTIAL / FAILED`、`approval=NEED_APPROVAL` | build 没做完，或要加计划外防御代码，等批准 |
+| `redlines=MISSING` | 总包没逐条写八项红线核查 |
+| `proof=MISSING` | build 叶子缺【验证】或【防御净增】 |
+| `map=MISSING` | scout 没交现场地图 |
+| `audit_base=MISSING` | 审计没写基线（审到哪个 commit、哪些没过），复审无法增量 |
+| `readonly=` / `writes=VIOLATED` | 只读任务改了文件，或写出了声明范围 |
+
+### 开发宪法
+
+内置八项红线与五条防线（A–E），原文只在 [`prompts/rules.txt`](mcp/native/prompts/rules.txt) 和 [`prompts/dispatch.txt`](mcp/native/prompts/dispatch.txt) 维护。要点：
+
+- **按架构层级归因**：整体架构与边界 → 模块定义与输入输出 → 模块内部实现，能在上层解决的不降到下层打补丁；
+- **按影响面分层跑测**：改模块内部跑本模块，改接口加跑调用方，合入主干或封版才跑全量，每层零跳过；
+- **反防御膨胀**：禁止无根因吞错、静默兜底、兼容壳骗绿，计划外防御必须停手报批；
+- **增量审计**：复审从上轮基线起，先审本次改动，再按波及面扩大；
+- **计划文档 + 账本**：目标、问题分类表、里程碑和否决清单写进项目计划文档，各线进度记在 `duet_ledger`；派单前先查否决清单，证伪过的方向不重派。
+
+---
+
+## 🏗️ 架构
 
 ```mermaid
 flowchart LR
-    User["👤 你（主聊天）"] --> Coord["🎯 主助手\n拆独立模块 · 定接口 · 验收汇总"]
-    Coord -->|"mode=build / verify\nscope=coordinator"| Boss["🏗️ 总包 (coordinator)\nDAG 分波 · 联调 · 自动回收"]
-    Coord -->|"小活直派 (1 层)\nscope=leaf"| DirectLeaf["⚡ 叶子 (leaf)\n用完即焚 · 禁转派"]
-    Boss -->|"depends_on 并行\nscope=leaf"| Leaf1["⚡ 构建叶子 (build)"]
-    Boss -->|"只读隔离上下文\nscope=leaf"| Leaf2["🔍 核查叶子 (verify)"]
-    Boss -.->|"duet listen 后台唤醒"| Coord
-    DirectLeaf -.->|"duet listen 后台唤醒"| Coord
+    User["👤 你"] --> Main["🎯 主聊天\n拆域 · 定接口 · 验收"]
+    Main -->|"scope=coordinator"| Boss["🏗️ 总包\n本域切分 · 合流"]
+    Main -->|"scope=leaf"| Leaf0["⚡ 叶子"]
+    Boss -->|"scope=leaf"| Leaf1["⚡ 叶子"]
+    Main -->|"mode=verify"| Audit["🔍 独立审计"]
+    Boss -.->|"listen 唤醒"| Main
+    Audit -.->|"门禁标牌"| Main
 ```
 
-- **模式、功能、Worker 抽象、CLI 后端 × API 池四层解耦**：上层零 CLI 参数泄漏，新增其他 CLI 只需添加 `internal/backends/<name>` 并在 `settings.go` 登记。
-- **启动领槽 + 空闲自动回收**：排队等待 `depends_on` 或同目录写入锁的任务不提前占 API 槽；总包任务超出 `coordinator_keep` 后在空闲时自动清理对应独立 Home 的旧会话。
-- **通用开发宪法硬门禁**：内置五条架构防线（A–E）、算法/语义内核 ≠ 代码实现壳、防御性代码净增核验，以及 `verdict=` / `approval=NEED_APPROVAL` 回执标牌。
+四层解耦，每层只认下一层的接口：
+
+1. **模式层**：build / verify / scout × coordinator / leaf，决定提示词、权限与回收策略；
+2. **功能层**：DAG、门禁、巡检、账本、GPU 授权、证据凭据；
+3. **worker 抽象层**（`internal/worker`）：统一的运行规格，上层不碰任何 CLI 参数；
+4. **后端层**（`internal/backends/<cli>`）：Codex、Claude Code 各一个适配器，新增 CLI 只加一个目录。
+
+**资源管理**：排队中的任务不占 API 名额，真正启动才领槽；任务编号在保留数量内循环复用，不会无限增长；已结束的总包超出 `coordinator_keep` 后，在空闲时自动回收会话。
 
 ---
 
-## 📚 进阶文档
+## 📚 文档
 
 | 文档 | 内容 |
 | :--- | :--- |
-| [docs/architecture-blueprint.md](docs/architecture-blueprint.md) | Duet 四层架构与通用开发工作流终稿 |
-| [docs/worker-config.md](docs/worker-config.md) | 单一配置 `duet.json` 与 CC-Switch 多 API 并发池指南 |
-| [docs/antigravity.md](docs/antigravity.md) | Mac / Linux 手动接入反重力分步指南 |
-| [docs/mac-upgrade.md](docs/mac-upgrade.md) | 已有 Mac 安装的平滑升级步骤 |
-| [skill/go/workers.md](skill/go/workers.md) | `2×2` 模式、DAG 依赖、时间预算与测试凭据规范 |
-| [skill/go/handoff.md](skill/go/handoff.md) | 服务故障时的安全交接与恢复流程 |
-| [mcp/native/prompts](mcp/native/prompts) | 分角色提示词与共同协作宪法原文 |
-| [mcp/native](mcp/native) | Go 原生 MCP 服务源码 |
+| [docs/worker-config.md](docs/worker-config.md) | `duet.json` 全部字段、多渠道、effort、GPU、CC-Switch 导入 |
+| [docs/architecture-blueprint.md](docs/architecture-blueprint.md) | 架构与通用开发工作流 |
+| [docs/mac-upgrade.md](docs/mac-upgrade.md) | 已有 Mac 安装的升级步骤 |
+| [docs/antigravity.md](docs/antigravity.md) | 手动接入 Antigravity |
+| [skill/go/workers.md](skill/go/workers.md) | worker 操作细节：监听、加时、门禁、并行写与合并 |
+| [skill/go/handoff.md](skill/go/handoff.md) | 服务故障时的交接与恢复 |
+| [mcp/native/prompts](mcp/native/prompts) | 各角色提示词与开发宪法原文 |
 
 ---
 
