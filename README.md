@@ -141,13 +141,13 @@ Duet 内置**三模式 × 两层级分工**（`mode`: `build` 写代码 / `verif
   "default_provider": "pool-a",
   "overrides": {
     "build": ["pool-b/official", "pool-a"],
-    "verify": "pool-b"
+    "verify": ["pool-b"]
   },
   "coordinator_keep": 200
 }
 ```
 
-- **lane（【worker, provider】组合）**：`overrides` 的值可以是一个 worker，也可以是按优先级排好的 lane 列表。每一项写 `"worker"`（该 worker 的全部渠道按顺序）或 `"worker/渠道"`（只用这一条）。任务从第一条有空位的 lane 开始，遇限流（429）或上游不可用（502/503/504）就冷却这条、顺着换到下一条，可跨 CLI（例如 Claude 官方满了换 Codex）；续跑的会话只在原 worker 的 lane 里换；
+- **lane（【worker, provider】组合）**：`overrides` 的值是按优先级排好的 lane 列表（只有一个也写成列表）。每一项写 `"worker"`（该 worker 的全部渠道按顺序）或 `"worker/渠道"`（只用这一条）。任务从第一条有空位的 lane 开始，遇限流（429）或上游不可用（502/503/504）就冷却这条、顺着换到下一条，可跨 CLI（例如 Claude 官方满了换 Codex）；续跑的会话只在原 worker 的 lane 里换；
 - **`home` 隔离**：建议每个 Worker 使用独立 Home 目录，绝不混用个人桌面端 `~/.codex` / `~/.claude`，保证自动回收零误伤；
 - **`channels` 顺序顺延与限流切备**：同一个 Worker 下可挂载多条上游渠道（如第 1 条官方 Pro 订阅 `max_concurrency: 2`、第 2 条第三方中转 API `max_concurrency: 50`），共用同一个 `home` 与会话，按数组顺序依次顺延领槽、遇 429/额度耗尽自动冷却切备，并支持 `duet cc-switch list` / `duet cc-switch import <provider> --apply` 从 CC-Switch 只读导入；
 - **CPU / GPU 与 Conda**：默认纯 CPU 零依赖运行；如需实卡测试或环境发现，在 `duet.json` 中按需补充 `gpu`（GPU 授权配置）和 `conda`（绝对路径）即可。详见 [配置与多 API 池指南](docs/worker-config.md)。

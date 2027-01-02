@@ -24,17 +24,17 @@ func laneProviders() map[string]ProviderConfig {
 
 func TestLanesJSONAndValidate(t *testing.T) {
 	var c struct{ Overrides map[string]Lanes }
-	if err := json.Unmarshal([]byte(`{"Overrides":{"verify":"codexworker","build":["claudeworker/claude-official","codexworker"]}}`), &c); err != nil {
+	if err := json.Unmarshal([]byte(`{"Overrides":{"verify":["codexworker"],"build":["claudeworker/claude-official","codexworker"]}}`), &c); err != nil {
 		t.Fatal(err)
 	}
-	if got := c.Overrides["verify"]; len(got) != 1 || got[0] != "codexworker" {
-		t.Fatalf("string form = %v", got)
-	}
 	if got := c.Overrides["build"]; len(got) != 2 || got[0] != "claudeworker/claude-official" {
-		t.Fatalf("list form = %v", got)
+		t.Fatalf("lanes = %v", got)
 	}
-	if b, _ := json.Marshal(c.Overrides["verify"]); string(b) != `"codexworker"` {
-		t.Fatalf("single lane marshals as %s", b)
+	if b, _ := json.Marshal(c.Overrides["verify"]); string(b) != `["codexworker"]` {
+		t.Fatalf("lanes marshal as %s", b)
+	}
+	if err := json.Unmarshal([]byte(`{"Overrides":{"verify":"codexworker"}}`), &c); err == nil {
+		t.Fatal("a bare string override must be rejected")
 	}
 	for spec, want := range map[string]string{"nope": "unknown provider", "claudeworker/nope": "no channel"} {
 		if err := (Lanes{spec}).validate(laneProviders()); err == nil || !strings.Contains(err.Error(), want) {

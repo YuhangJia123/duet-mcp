@@ -36,29 +36,16 @@ func (l lane) limit() int {
 }
 
 // Lanes is an override's ordered lane list. Each entry is "provider" (all its
-// enabled channels in their order) or "provider/channel". JSON takes a single
-// string or an array.
+// enabled channels in their order) or "provider/channel".
 type Lanes []string
 
 func (l *Lanes) UnmarshalJSON(b []byte) error {
-	var one string
-	if json.Unmarshal(b, &one) == nil {
-		*l = Lanes{one}
-		return nil
-	}
 	var many []string
 	if err := json.Unmarshal(b, &many); err != nil {
-		return fmt.Errorf("an override is a provider or a list of lanes")
+		return fmt.Errorf(`an override is a lane list, e.g. ["codexworker"]`)
 	}
 	*l = many
 	return nil
-}
-
-func (l Lanes) MarshalJSON() ([]byte, error) {
-	if len(l) == 1 {
-		return json.Marshal(l[0])
-	}
-	return json.Marshal([]string(l))
 }
 
 // validate checks every entry names a configured provider and channel.

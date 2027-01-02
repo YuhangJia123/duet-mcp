@@ -87,7 +87,7 @@ flowchart TB
   },
   "default_provider": "codex-primary",
   "overrides": {
-    "coordinator": "codex-audit"
+    "coordinator": ["codex-audit"]
   },
   "coordinator_keep": 200
 }

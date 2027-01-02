@@ -15,7 +15,6 @@ bin="$PWD/build/go/duet-darwin-$arch"
 test -x "$bin"
 test -f "$D/duet.json"
 test "$(readlink "$HOME/.local/bin/duet")" = "$D/duet"
-"$bin" doctor
 B=$(mktemp -d "$HOME/.local/share/duet-backups/go.XXXXXXXX")
 echo "backup=$B"
 cp -p "$C" "$B/mcp_config.json"
@@ -23,6 +22,11 @@ cp -p "$D/duet" "$D/duet.json" "$B/"
 if [ -d "$S" ]; then cp -R "$S" "$B/skill"; fi
 N="$HOME/.codex/skills/duet"
 if [ -d "$N" ]; then cp -R "$N" "$B/codex"; fi
+# Overrides are lane lists: wrap any single-worker string value in a list.
+jq 'if has("overrides") then .overrides |= map_values(if type == "string" then [.] else . end) else . end' "$B/duet.json" > "$B/duet.json.new"
+chmod 600 "$B/duet.json.new"
+mv -f "$B/duet.json.new" "$D/duet.json"
+"$bin" doctor || { cp -p "$B/duet.json" "$D/duet.json"; exit 1; }
 jq -e --arg bin "$D/duet" '
 [.mcpServers["sol-worker","astra-worker","duet"] | select(.!=null)] |
 (length>0 and all(.command==$bin))' "$C" >/dev/null
@@ -43,6 +47,7 @@ replace_file(){
  mv -f "$stage" "$2"
 }
 rollback(){
+ replace_file "$B/duet.json" "$D/duet.json" 600
  replace_file "$B/mcp_config.json" "$C" 600
  replace_file "$B/duet" "$D/duet" 700
  if [ -f "$B/codex/SKILL.md" ]; then replace_file "$B/codex/SKILL.md" "$N/SKILL.md" 600; fi

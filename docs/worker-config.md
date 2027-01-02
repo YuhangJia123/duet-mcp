@@ -32,7 +32,7 @@ Duet 废除了旧版分散的 `host.json`、`policies.json`、`modules.json`，�
   },
   "default_provider": "codex-primary",
   "overrides": {
-    "coordinator:verify": "codex-audit"
+    "coordinator:verify": ["codex-audit"]
   },
   "coordinator_keep": 200,
   "conda": "/Users/你的用户名/miniconda3/bin/conda",
@@ -98,7 +98,7 @@ Duet 废除了旧版分散的 `host.json`、`policies.json`、`modules.json`，�
   ~/.local/bin/duet cc-switch import claudeworker          # 预览（不改文件）
   ~/.local/bin/duet cc-switch import claudeworker --apply  # 写入 duet.json (chmod 600)
   ```
-- `overrides`：按客户端路由（`claude` / `antigravity` / `codex`，优先级最高）、`scope:mode`（如 `coordinator:verify`）、`scope`（`coordinator` / `leaf`）或 `mode`（`build` / `verify` / `scout`）把任务路由到 lane 列表；未命中时走 `default_provider`。值写一个 worker（`"codexworker"`），或按优先级排的 lane 列表：
+- `overrides`：按客户端路由（`claude` / `antigravity` / `codex`，优先级最高）、`scope:mode`（如 `coordinator:verify`）、`scope`（`coordinator` / `leaf`）或 `mode`（`build` / `verify` / `scout`）把任务路由到 lane 列表；未命中时走 `default_provider`。值是按优先级排的 lane 列表，只有一个也写成列表（`["codexworker"]`）：
   ```json
   "overrides": { "build": ["claudeworker/claude-official", "codexworker"] }
   ```

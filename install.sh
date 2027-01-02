@@ -52,6 +52,31 @@ install_binary() {
   chmod 700 "$stage_bin"
   mv -f "$stage_bin" "$duet_home/duet"
   ln -sf "$duet_home/duet" "$bin_dir/duet"
+  migrate_lanes "$duet_home/duet.json" "$2"
+}
+
+# migrate_lanes FILE BACKUP_DIR: overrides are lane lists; wrap any
+# single-worker string value in a list (the original is kept in BACKUP_DIR).
+migrate_lanes() {
+  [ -f "$1" ] || return 0
+  command -v python3 >/dev/null 2>&1 || { echo "Error: python3 is required to update duet.json overrides." >&2; exit 1; }
+  backup_path "$1" "$2" "duet.json"
+  DUET_JSON="$1" python3 - <<'PY'
+import json, os
+path = os.environ["DUET_JSON"]
+with open(path, encoding="utf-8") as f:
+    cfg = json.load(f)
+ov = cfg.get("overrides")
+if isinstance(ov, dict) and any(isinstance(v, str) for v in ov.values()):
+    cfg["overrides"] = {k: [v] if isinstance(v, str) else v for k, v in ov.items()}
+    tmp = path + ".lanes"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    print("Converted duet.json overrides to lane lists")
+PY
 }
 
 # install_claude REPO: Claude Code as a dispatcher client (duet serve claude).
@@ -79,7 +104,7 @@ install_claude() {
   if [ -d "$backup_dir" ]; then
     echo "  Backup : $backup_dir"
   fi
-  echo "Workers: add \"claude\": \"<provider>\" (or a lane list) under overrides in duet.json to choose them; start a new Claude Code session to load duet."
+  echo "Workers: add \"claude\": [\"<provider>\"] (a lane list) under overrides in duet.json to choose them; start a new Claude Code session to load duet."
 }
 
 install_antigravity() {
